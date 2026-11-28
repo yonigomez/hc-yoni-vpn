@@ -1,12 +1,18 @@
 package com.hcyoni.vpn.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DatePickerDialog
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -24,23 +30,34 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.hcyoni.vpn.BuildConfig
+import com.hcyoni.vpn.data.ConfigStore
 import com.hcyoni.vpn.databinding.DialogSaveConfigBinding
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.ssh.WifiShareProxyServer
 import com.hcyoni.vpn.util.BatteryAndSystemHelper
+import com.hcyoni.vpn.util.SecurityAndDeviceHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 object SaveAndDialogsHelper {
+
+    data class SavedFileResult(
+        val displayPath: String,
+        val shareFile: File
+    )
 
     @SuppressLint("SetJavaScriptEnabled")
     fun configureBannerWebView(webView: WebView, context: Context) {
@@ -158,6 +175,14 @@ object SaveAndDialogsHelper {
             .replace(Regex("[^a-zA-Z0-9_-]"), "_")
         dlg.etSaveFilename.setText(defaultName)
 
+        // Recordar automáticamente el último banner utilizado
+        val rememberedNote = baseConfig.configNote.ifBlank { ConfigStore.loadLastCreatorBanner(activity) }
+        if (rememberedNote.isNotBlank()) {
+            dlg.cbShowNote.isChecked = true
+            dlg.tilSaveNote.visibility = View.VISIBLE
+            dlg.etSaveNote.setText(rememberedNote)
+        }
+
         var chosenExpiryMs = 0L
         val dateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
 
@@ -217,9 +242,10 @@ object SaveAndDialogsHelper {
                 val rawName = dlg.etSaveFilename.text?.toString()?.trim().orEmpty().ifBlank { "hc-yoni" }
                 val cleanName = if (rawName.endsWith(".yoni", ignoreCase = true)) rawName else "$rawName.yoni"
 
+                val authWithHwid = dlg.cbAuthWithHwid.isChecked
                 val lockPayload = dlg.cbLockAll.isChecked || dlg.cbLockPayloadOnly.isChecked
                 val lockServer = dlg.cbLockAll.isChecked && !dlg.cbUnlockProxy.isChecked
-                val lockCreds = dlg.cbLockAll.isChecked && !dlg.cbUnlockUserPass.isChecked
+                val lockCreds = authWithHwid || (dlg.cbLockAll.isChecked && !dlg.cbUnlockUserPass.isChecked)
                 val allowWifi = dlg.cbAllowWifiShare.isChecked
 
                 val targetHwid = if (dlg.cbLockHwid.isChecked) {
@@ -246,7 +272,17 @@ object SaveAndDialogsHelper {
                     ""
                 }
 
+                // Guardar el banner para que ya aparezca la próxima vez que crees otro archivo
+                if (dlg.cbShowNote.isChecked) {
+                    ConfigStore.saveLastCreatorBanner(activity, note)
+                }
+
                 val secured = baseConfig.copy(
+                    username = if (authWithHwid) "" else baseConfig.username,
+                    password = if (authWithHwid) "" else baseConfig.password,
+                    privateKey = if (authWithHwid) "" else baseConfig.privateKey,
+                    useHwidWhenEmpty = if (authWithHwid) true else baseConfig.useHwidWhenEmpty,
+                    forceHwidAuth = authWithHwid,
                     allowWifiShare = allowWifi,
                     wifiShareEnabled = if (allowWifi) baseConfig.wifiShareEnabled else false,
                     lockPayload = lockPayload,
@@ -263,6 +299,115 @@ object SaveAndDialogsHelper {
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    fun saveYoniToHcYoniFolder(
+        context: Context,
+        fileName: String,
+        configToSave: VpnConfig,
+        filePassword: String
+    ): SavedFileResult {
+        val encryptedText = SecurityAndDeviceHelper.encryptYoniConfig(configToSave, filePassword)
+        val bytes = encryptedText.toByteArray(Charsets.UTF_8)
+
+        val shareDir = File(context.filesDir, "shared_yoni").apply { mkdirs() }
+        val shareFile = File(shareDir, fileName)
+        shareFile.writeBytes(bytes)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val relPath = Environment.DIRECTORY_DOWNLOADS + "/HC YONI"
+            try {
+                resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf(fileName, "%HC YONI%"),
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val id = cursor.getLong(0)
+                        val existingUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                        resolver.delete(existingUri, null, null)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("No se pudo crear el archivo en Download/HC YONI")
+
+            resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("No se pudo escribir en Download/HC YONI")
+
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+
+            return SavedFileResult("Download/HC YONI/$fileName", shareFile)
+        } else {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+
+            val targetDir = if (hasPerm) {
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "HC YONI")
+            } else {
+                File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "HC YONI")
+            }
+            targetDir.mkdirs()
+            val outFile = File(targetDir, fileName)
+            outFile.writeBytes(bytes)
+            val label = if (hasPerm) "Download/HC YONI/$fileName" else outFile.absolutePath
+            return SavedFileResult(label, outFile)
+        }
+    }
+
+    fun showSavedSuccessDialog(
+        context: Context,
+        result: SavedFileResult,
+        onSaveOtherFolder: () -> Unit
+    ) {
+        MaterialAlertDialogBuilder(context)
+            .setTitle("Servidor Guardado")
+            .setMessage(
+                "✅ Guardado en tu carpeta:\n${result.displayPath}\n\n" +
+                    "Puedes enviarlo por WhatsApp ahora mismo o encontrarlo en Descargas → HC YONI."
+            )
+            .setPositiveButton("Compartir (WhatsApp)") { _, _ ->
+                shareYoniFile(context, result.shareFile)
+            }
+            .setNeutralButton("Otra carpeta") { _, _ ->
+                onSaveOtherFolder()
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    fun shareYoniFile(context: Context, file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Enviar servidor ${file.name}"))
+        } catch (e: Exception) {
+            Toast.makeText(context, "No se pudo compartir: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     fun showWifiShareDialog(
@@ -368,7 +513,7 @@ object SaveAndDialogsHelper {
         val swHwidAuto = MaterialSwitch(context).apply {
             text = "Autologin con HWID si usuario y clave están vacíos"
             isChecked = current.useHwidWhenEmpty
-            isEnabled = !current.lockCredentials
+            isEnabled = !current.lockCredentials && !current.forceHwidAuth
         }
         val swReconnect = MaterialSwitch(context).apply {
             text = "Reconexión automática ante caídas"
@@ -415,7 +560,7 @@ object SaveAndDialogsHelper {
                         dnsServer = d1,
                         secondaryDns = d2,
                         keepAliveIntervalSec = ping,
-                        useHwidWhenEmpty = if (current.lockCredentials) current.useHwidWhenEmpty else swHwidAuto.isChecked,
+                        useHwidWhenEmpty = if (current.lockCredentials || current.forceHwidAuth) current.useHwidWhenEmpty else swHwidAuto.isChecked,
                         autoReconnect = swReconnect.isChecked,
                         autoStartOnBoot = swBoot.isChecked,
                         enableIpv6 = swIpv6.isChecked
@@ -468,11 +613,10 @@ object SaveAndDialogsHelper {
             $myHwid
             
             Funciones principales:
-            • Juegos UDPGW activo por defecto en puerto 7300 (optimizado sin QUIC).
-            • Si dejas Usuario y Contraseña vacíos, autentica con tu HWID automáticamente.
+            • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
+            • Los archivos .yoni recibidos por WhatsApp se abren directamente con HC YONI.
+            • Juegos UDPGW activo por defecto en puerto 7300.
             • Pasar Wi-Fi integrado en puerto 8080 (sin Root).
-            • Archivos .yoni encriptados AES-256 con soporte de Banners HTML.
-            • Para que no se cierre en Samsung o Xiaomi, configura "No Suspender App" desde Ajustes o el Menú.
         """.trimIndent()
 
         MaterialAlertDialogBuilder(context)
