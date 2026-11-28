@@ -28,7 +28,7 @@ class SshTunnelManager {
         VpnStateBus.setServerBanner(null)
 
         val hideServer = config.lockServerAndProxy
-        val hideCreds = config.lockCredentials
+        val hideCreds = config.lockCredentials || config.forceHwidAuth
 
         JSch.setLogger(object : Logger {
             override fun isEnabled(level: Int): Boolean = level >= Logger.WARN
@@ -45,29 +45,26 @@ class SshTunnelManager {
             }
         })
 
-        val usingHwidAuto = config.useHwidWhenEmpty &&
-            config.username.isBlank() &&
-            config.password.isBlank() &&
-            config.privateKey.isBlank()
+        val usingHwidAuto = config.forceHwidAuth || (
+            config.useHwidWhenEmpty &&
+                config.username.isBlank() &&
+                config.password.isBlank() &&
+                config.privateKey.isBlank()
+            )
 
         val effectiveUsername = if (usingHwidAuto) deviceHwid else config.username.trim()
         val effectivePassword = if (usingHwidAuto) deviceHwid else config.password
 
         if (effectiveUsername.isBlank()) {
-            throw IllegalStateException("Falta el usuario SSH (o activa autologin por HWID)")
+            throw IllegalStateException("Falta el usuario SSH (o activa autenticación por HWID)")
         }
 
         if (usingHwidAuto) {
-            VpnStateBus.log(
-                "SSH",
-                if (hideCreds) "Autenticando con identificador protegido..."
-                else "Usuario/clave vacíos: conectando con HWID '$deviceHwid'",
-                LogLevel.INFO
-            )
+            VpnStateBus.log("SSH", "Autenticando con HWID ($deviceHwid)", LogLevel.INFO)
         }
 
         val jsch = JSch()
-        if (config.privateKey.isNotBlank()) {
+        if (!usingHwidAuto && config.privateKey.isNotBlank()) {
             val passphrase = config.password.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
             jsch.addIdentity(
                 "hcyoni_key",
@@ -78,13 +75,12 @@ class SshTunnelManager {
         }
 
         val newSession = jsch.getSession(effectiveUsername, config.sshHost.trim(), config.sshPort)
-        if (effectivePassword.isNotEmpty() && config.privateKey.isBlank()) {
+        if (effectivePassword.isNotEmpty() && (usingHwidAuto || config.privateKey.isBlank())) {
             newSession.setPassword(effectivePassword)
         }
 
         newSession.setConfig("StrictHostKeyChecking", "no")
         newSession.setConfig("Compression", "no")
-        // Priorizar AES acelerado por hardware ARMv8 antes que ChaCha20
         newSession.setConfig(
             "cipher.c2s",
             "aes128-gcm@openssh.com,aes128-ctr,aes256-gcm@openssh.com,aes256-ctr,chacha20-poly1305@openssh.com"
@@ -95,7 +91,7 @@ class SshTunnelManager {
         )
         newSession.setConfig(
             "PreferredAuthentications",
-            if (config.privateKey.isNotBlank()) {
+            if (!usingHwidAuto && config.privateKey.isNotBlank()) {
                 "publickey,password,keyboard-interactive"
             } else {
                 "password,keyboard-interactive,publickey"
@@ -111,13 +107,8 @@ class SshTunnelManager {
             override fun showMessage(message: String?) {
                 val clean = message?.trim().orEmpty()
                 if (clean.isNotEmpty() && !config.hideServerBanner) {
-                    VpnStateBus.setServerBanner(clean)
-                    val isHtml = clean.contains("<") && clean.contains(">")
-                    VpnStateBus.log(
-                        "Banner VPS",
-                        if (isHtml) "Banner HTML del servidor recibido (mostrado en pantalla)" else clean,
-                        LogLevel.SUCCESS
-                    )
+                    VpnStateBus.log("Mensaje VPS", "Mensaje del servidor:", LogLevel.INFO)
+                    VpnStateBus.logHtmlBanner("Banner VPS", clean)
                 }
             }
 
@@ -150,6 +141,7 @@ class SshTunnelManager {
         newSession.serverAliveCountMax = 3
 
         val authMsg = when {
+            usingHwidAuto && hideServer -> "Autenticando sesión HWID en servidor protegido..."
             hideServer && hideCreds -> "Autenticando sesión protegida..."
             hideServer -> "Autenticando usuario '$effectiveUsername' en servidor protegido..."
             hideCreds -> "Autenticando credenciales protegidas en ${config.sshHost}:${config.sshPort}..."
