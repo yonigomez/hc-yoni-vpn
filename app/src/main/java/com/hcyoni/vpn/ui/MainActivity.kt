@@ -15,6 +15,7 @@ import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
 import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +24,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.core.text.HtmlCompat
 import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -76,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var pagerAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
     private var showingBannerTab = false
 
+    private var pendingExportName: String = "hc-yoni.yoni"
     private var pendingExportConfig: VpnConfig? = null
     private var pendingExportPassword: String = ""
 
@@ -95,23 +99,10 @@ class MainActivity : AppCompatActivity() {
     private val importLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val raw = try {
-            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-        } catch (e: Exception) {
-            showMsg("Error al leer el archivo: ${e.message}")
-            return@registerForActivityResult
-        }
-        if (SecurityAndDeviceHelper.requiresPassword(raw)) {
-            SaveAndDialogsHelper.showImportPasswordPrompt(this) { pass ->
-                processImportedRaw(raw, pass)
-            }
-        } else {
-            processImportedRaw(raw, "")
-        }
+        if (uri != null) importFromUriCheckingState(uri)
     }
 
-    private val exportLauncher = registerForActivityResult(
+    private val exportSafLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         val cfg = pendingExportConfig ?: return@registerForActivityResult
@@ -119,7 +110,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val encrypted = SecurityAndDeviceHelper.encryptYoniConfig(cfg, pendingExportPassword)
             contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(encrypted) }
-            showMsg("Archivo .yoni encriptado guardado")
+            showMsg("Archivo .yoni guardado en carpeta elegida")
         } catch (e: Exception) {
             showMsg("Error al exportar: ${e.message}")
         } finally {
@@ -142,6 +133,9 @@ class MainActivity : AppCompatActivity() {
         SaveAndDialogsHelper.configureBannerWebView(bannerBinding.webBannerPage, this)
         binding.ivDrawerLogo.clipToOutline = true
 
+        logsBinding.tvLogs.movementMethod = LinkMovementMethod.getInstance()
+        logsBinding.tvLogs.linksClickable = true
+
         applyInsets()
         initSwipePages()
         initPayloadControls()
@@ -150,6 +144,13 @@ class MainActivity : AppCompatActivity() {
 
         applyConfigToUi(ConfigStore.loadConfig(this))
         subscribeVpnFlows()
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onResume() {
@@ -161,6 +162,62 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         bannerBinding.webBannerPage.stopLoading()
         super.onDestroy()
+    }
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        val action = incoming?.action ?: return
+        val uri: Uri? = when (action) {
+            Intent.ACTION_VIEW -> incoming.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(incoming, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        }
+        if (uri == null) return
+        incoming.action = null
+        incoming.data = null
+        importFromUriCheckingState(uri)
+    }
+
+    private fun importFromUriCheckingState(uri: Uri) {
+        val raw = try {
+            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        } catch (e: Exception) {
+            showMsg("No se pudo abrir el archivo: ${e.message}")
+            return
+        }
+
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("HCYONI2:") && !trimmed.startsWith("{")) {
+            showMsg("Este archivo no es una configuración válida de HC YONI")
+            return
+        }
+
+        val st = VpnStateBus.state.value
+        val isVpnOn = st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
+        if (isVpnOn) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("VPN actualmente conectada")
+                .setMessage("La VPN está encendida. ¿Deseas desconectarla para importar este nuevo servidor?")
+                .setPositiveButton("Desconectar e importar") { _, _ ->
+                    startService(Intent(this, HcYoniVpnService::class.java).apply {
+                        action = HcYoniVpnService.ACTION_DISCONNECT
+                    })
+                    proceedImportContent(raw)
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        } else {
+            proceedImportContent(raw)
+        }
+    }
+
+    private fun proceedImportContent(raw: String) {
+        if (SecurityAndDeviceHelper.requiresPassword(raw)) {
+            SaveAndDialogsHelper.showImportPasswordPrompt(this) { pass ->
+                processImportedRaw(raw, pass)
+            }
+        } else {
+            processImportedRaw(raw, "")
+        }
     }
 
     private fun applyInsets() {
@@ -307,7 +364,7 @@ class MainActivity : AppCompatActivity() {
                     connBinding.etSshHost.setSelection(host.length)
                     connBinding.etSshHost.addTextChangedListener(this)
                     if (port != null && port in 1..65535) connBinding.etSshPort.setText(port.toString())
-                    if (!activeConfig.lockCredentials) {
+                    if (!activeConfig.lockCredentials && !activeConfig.forceHwidAuth) {
                         credParts.getOrNull(0)?.trim()?.takeIf { it.isNotEmpty() }?.let { connBinding.etUsername.setText(it) }
                         credParts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { connBinding.etPassword.setText(it) }
                     }
@@ -432,20 +489,27 @@ class MainActivity : AppCompatActivity() {
         val current = collectConfigFromUi()
         ConfigStore.saveConfig(this, current)
         SaveAndDialogsHelper.showEncryptedSaveDialog(this, current, myHwid) { filename, secured, pass ->
+            pendingExportName = filename
             pendingExportConfig = secured
             pendingExportPassword = pass
-            exportLauncher.launch(filename)
+            try {
+                val saved = SaveAndDialogsHelper.saveYoniToHcYoniFolder(this, filename, secured, pass)
+                SaveAndDialogsHelper.showSavedSuccessDialog(this, saved) {
+                    exportSafLauncher.launch(filename)
+                }
+            } catch (_: Exception) {
+                exportSafLauncher.launch(filename)
+            }
         }
     }
 
     private fun processImportedRaw(raw: String, pass: String) {
         try {
             val imported = SecurityAndDeviceHelper.decryptYoniConfig(raw, pass)
-            VpnStateBus.setServerBanner(null)
             ConfigStore.saveConfig(this, imported)
             applyConfigToUi(imported)
             VpnStateBus.log("Config", "Archivo '${imported.profileName}' importado", LogLevel.SUCCESS)
-            showMsg("Configuración importada")
+            showMsg("Servidor '${imported.profileName}' importado")
         } catch (e: Exception) {
             showMsg("Error al abrir archivo: ${e.message}")
         }
@@ -459,7 +523,6 @@ class MainActivity : AppCompatActivity() {
                 if (VpnStateBus.state.value != VpnState.DISCONNECTED) {
                     startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
                 }
-                VpnStateBus.setServerBanner(null)
                 val blank = VpnConfig()
                 ConfigStore.saveConfig(this, blank)
                 applyConfigToUi(blank)
@@ -481,7 +544,7 @@ class MainActivity : AppCompatActivity() {
             switchToConnectionTab()
             return
         }
-        if (cfg.username.isBlank() && !cfg.useHwidWhenEmpty) {
+        if (cfg.username.isBlank() && !cfg.useHwidWhenEmpty && !cfg.forceHwidAuth) {
             showMsg("Ingresa el Usuario SSH o activa autologin por HWID en Ajustes")
             switchToConnectionTab()
             return
@@ -512,7 +575,7 @@ class MainActivity : AppCompatActivity() {
         activeConfig = config
         binding.tvLockedBadge.visibility = if (config.hasAnyLock()) View.VISIBLE else View.GONE
         connBinding.tvLockNoticeSsh.visibility =
-            if (config.lockServerAndProxy || config.lockCredentials) View.VISIBLE else View.GONE
+            if (config.lockServerAndProxy || config.lockCredentials || config.forceHwidAuth) View.VISIBLE else View.GONE
         payloadBinding.tvPayloadLockedBanner.visibility = if (config.lockPayload) View.VISIBLE else View.GONE
 
         connBinding.etProfileName.setText(config.profileName)
@@ -540,16 +603,24 @@ class MainActivity : AppCompatActivity() {
         connBinding.switchUseTls.isChecked = config.useTls
         connBinding.tilSniHost.visibility = if (config.useTls) View.VISIBLE else View.GONE
 
-        if (config.lockCredentials) {
-            connBinding.etUsername.setText("🔒 Protegido")
-            connBinding.etPassword.setText("")
-            connBinding.etPrivateKey.setText("")
-        } else {
-            connBinding.etUsername.setText(config.username)
-            connBinding.etPassword.setText(config.password)
-            connBinding.etPrivateKey.setText(config.privateKey)
+        when {
+            config.forceHwidAuth -> {
+                connBinding.etUsername.setText("🔑 Autenticación por HWID")
+                connBinding.etPassword.setText("")
+                connBinding.etPrivateKey.setText("")
+            }
+            config.lockCredentials -> {
+                connBinding.etUsername.setText("🔒 Protegido")
+                connBinding.etPassword.setText("")
+                connBinding.etPrivateKey.setText("")
+            }
+            else -> {
+                connBinding.etUsername.setText(config.username)
+                connBinding.etPassword.setText(config.password)
+                connBinding.etPrivateKey.setText(config.privateKey)
+            }
         }
-        val credEditable = !config.lockCredentials
+        val credEditable = !config.lockCredentials && !config.forceHwidAuth
         connBinding.etUsername.isEnabled = credEditable
         connBinding.etPassword.isEnabled = credEditable
         connBinding.etPrivateKey.isEnabled = credEditable
@@ -574,12 +645,12 @@ class MainActivity : AppCompatActivity() {
         payloadBinding.chipPresetSslWs.isEnabled = payEditable
         payloadBinding.chipPresetProxyConnect.isEnabled = payEditable
 
-        updateBannerDisplay(VpnStateBus.serverBanner.value, focusBannerIfNew = true)
+        updateFileBannerTab(config.configNote.trim())
     }
 
     private fun collectConfigFromUi(): VpnConfig {
         val srvLocked = activeConfig.lockServerAndProxy
-        val credLocked = activeConfig.lockCredentials
+        val credLocked = activeConfig.lockCredentials || activeConfig.forceHwidAuth
         val payLocked = activeConfig.lockPayload
 
         val rawHost = if (srvLocked) activeConfig.sshHost else connBinding.etSshHost.text?.toString()?.trim().orEmpty()
@@ -620,46 +691,31 @@ class MainActivity : AppCompatActivity() {
                 launch { VpnStateBus.statusMessage.collect { drawState(VpnStateBus.state.value, it) } }
                 launch { VpnStateBus.stats.collect { drawStats(it) } }
                 launch { VpnStateBus.logs.collect { drawLogs(it) } }
-                launch {
-                    VpnStateBus.serverBanner.collect { banner ->
-                        updateBannerDisplay(banner, focusBannerIfNew = !banner.isNullOrBlank())
-                    }
-                }
             }
         }
     }
 
-    private fun updateBannerDisplay(vpsBanner: String?, focusBannerIfNew: Boolean) {
-        val note = activeConfig.configNote.trim()
-        val vps = if (activeConfig.hideServerBanner) "" else vpsBanner?.trim().orEmpty()
-
-        val (title, body) = when {
-            note.isNotEmpty() && vps.isNotEmpty() -> "📢 AVISO DEL ARCHIVO Y SERVIDOR VPS" to "$note<hr>$vps"
-            note.isNotEmpty() -> "📢 AVISO DEL ARCHIVO" to note
-            vps.isNotEmpty() -> "🖥️ BANNER DEL SERVIDOR VPS" to vps
-            else -> "" to ""
-        }
-
-        val hasBanner = body.isNotEmpty()
-        val contentChanged = body != lastBannerContent && hasBanner
-        lastBannerTitle = title
-        lastBannerContent = body
+    private fun updateFileBannerTab(fileBanner: String) {
+        val hasBanner = fileBanner.isNotEmpty()
+        val changedContent = fileBanner != lastBannerContent && hasBanner
+        lastBannerTitle = "📢 BANNER DEL SERVIDOR"
+        lastBannerContent = fileBanner
 
         if (hasBanner) {
-            bannerBinding.tvBannerPageTitle.text = title
-            SaveAndDialogsHelper.renderHtmlIntoWebView(bannerBinding.webBannerPage, body)
+            bannerBinding.tvBannerPageTitle.text = lastBannerTitle
+            SaveAndDialogsHelper.renderHtmlIntoWebView(bannerBinding.webBannerPage, fileBanner)
         }
 
         if (hasBanner != showingBannerTab) {
             showingBannerTab = hasBanner
             tabPages = buildTabList(includeBanner = hasBanner)
             pagerAdapter?.notifyDataSetChanged()
-            if (hasBanner && focusBannerIfNew) {
+            if (hasBanner) {
                 binding.viewPager.post { binding.viewPager.setCurrentItem(0, true) }
-            } else if (!hasBanner) {
+            } else {
                 binding.viewPager.post { binding.viewPager.setCurrentItem(0, false) }
             }
-        } else if (hasBanner && contentChanged && focusBannerIfNew) {
+        } else if (hasBanner && changedContent) {
             binding.viewPager.post { binding.viewPager.setCurrentItem(0, true) }
         }
     }
@@ -742,19 +798,42 @@ class MainActivity : AppCompatActivity() {
 
         val sb = SpannableStringBuilder()
         entries.forEachIndexed { idx, e ->
-            val start = sb.length
-            sb.append("[${e.timestamp}] [${e.tag}] ${e.message}")
-            val col = when (e.level) {
-                LogLevel.SUCCESS -> green
-                LogLevel.WARN -> amber
-                LogLevel.ERROR -> red
-                LogLevel.INFO -> if (e.tag == "Payload") cyan else light
+            if (e.isHtmlBanner) {
+                val htmlPrepared = linkifyHtmlSafely(
+                    e.message.replace(
+                        Regex("(?i)<hr\\s*/?>"),
+                        "<br><font color=\"#A855F7\">━━━━━━━━━━━━━━━━━━━━</font><br>"
+                    )
+                )
+                val spanned = HtmlCompat.fromHtml(htmlPrepared, HtmlCompat.FROM_HTML_MODE_LEGACY)
+                sb.append(spanned)
+            } else {
+                val start = sb.length
+                sb.append("[${e.timestamp}] [${e.tag}] ${e.message}")
+                val col = when (e.level) {
+                    LogLevel.SUCCESS -> green
+                    LogLevel.WARN -> amber
+                    LogLevel.ERROR -> red
+                    LogLevel.INFO -> if (e.tag == "Payload") cyan else light
+                }
+                sb.setSpan(ForegroundColorSpan(col), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            sb.setSpan(ForegroundColorSpan(col), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             if (idx < entries.lastIndex) sb.append('\n')
         }
         logsBinding.tvLogs.text = sb
         logsBinding.scrollLogs.post { logsBinding.scrollLogs.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun linkifyHtmlSafely(html: String): String {
+        val pattern = Regex("(?is)(<a\\b[^>]*>.*?</a>)|(https?://[^\\s<>\"']+)")
+        return pattern.replace(html) { match ->
+            val existing = match.groups[1]?.value
+            if (existing != null) existing
+            else {
+                val url = match.groups[2]?.value.orEmpty()
+                "<a href=\"$url\">$url</a>"
+            }
+        }
     }
 
     private fun launchWhatsApp() {
