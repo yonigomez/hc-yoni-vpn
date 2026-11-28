@@ -49,8 +49,23 @@ object VpnStateBus {
 
     @Synchronized
     fun log(tag: String, message: String, level: LogLevel = LogLevel.INFO) {
+        appendEntry(tag, message, level, isHtmlBanner = false)
+    }
+
+    @Synchronized
+    fun logHtmlBanner(tag: String, htmlMessage: String) {
+        appendEntry(tag, htmlMessage, LogLevel.SUCCESS, isHtmlBanner = true)
+    }
+
+    private fun appendEntry(tag: String, message: String, level: LogLevel, isHtmlBanner: Boolean) {
         val now = synchronized(timeFormat) { timeFormat.format(Date()) }
-        val entry = LogEntry(timestamp = now, tag = tag, message = message, level = level)
+        val entry = LogEntry(
+            timestamp = now,
+            tag = tag,
+            message = message,
+            level = level,
+            isHtmlBanner = isHtmlBanner
+        )
         val current = _logs.value
         val updated = if (current.size >= MAX_LOGS) {
             current.drop(current.size - MAX_LOGS + 1) + entry
