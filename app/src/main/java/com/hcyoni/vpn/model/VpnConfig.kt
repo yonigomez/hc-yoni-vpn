@@ -22,7 +22,8 @@ data class LogEntry(
     val timestamp: String,
     val tag: String,
     val message: String,
-    val level: LogLevel = LogLevel.INFO
+    val level: LogLevel = LogLevel.INFO,
+    val isHtmlBanner: Boolean = false
 )
 
 data class TrafficStats(
@@ -55,11 +56,11 @@ data class VpnConfig(
     val udpgwEnabled: Boolean = true,
     val udpgwPort: Int = 7300,
     val useHwidWhenEmpty: Boolean = true,
+    val forceHwidAuth: Boolean = false,
     val wifiShareEnabled: Boolean = false,
     val wifiSharePort: Int = 8080,
     val allowWifiShare: Boolean = true,
     val excludedApps: Set<String> = emptySet(),
-    // Bloqueos y seguridad de archivos .yoni
     val lockPayload: Boolean = false,
     val lockServerAndProxy: Boolean = false,
     val lockCredentials: Boolean = false,
@@ -73,7 +74,7 @@ data class VpnConfig(
     fun hasAnyLock(): Boolean {
         return lockPayload || lockServerAndProxy || lockCredentials ||
             mobileDataOnly || blockRoot || lockedHwid.isNotBlank() ||
-            expiryDateMillis > 0L || !allowWifiShare
+            expiryDateMillis > 0L || !allowWifiShare || forceHwidAuth
     }
 
     fun toJson(includeSecrets: Boolean = true): String {
@@ -81,9 +82,9 @@ data class VpnConfig(
         obj.put("profileName", profileName)
         obj.put("sshHost", sshHost)
         obj.put("sshPort", sshPort)
-        obj.put("username", if (includeSecrets) username else "")
-        obj.put("password", if (includeSecrets) password else "")
-        obj.put("privateKey", if (includeSecrets) privateKey else "")
+        obj.put("username", if (includeSecrets && !forceHwidAuth) username else "")
+        obj.put("password", if (includeSecrets && !forceHwidAuth) password else "")
+        obj.put("privateKey", if (includeSecrets && !forceHwidAuth) privateKey else "")
         obj.put("proxyHost", proxyHost)
         obj.put("proxyPort", proxyPort)
         obj.put("payload", payload)
@@ -99,6 +100,7 @@ data class VpnConfig(
         obj.put("udpgwEnabled", udpgwEnabled)
         obj.put("udpgwPort", udpgwPort)
         obj.put("useHwidWhenEmpty", useHwidWhenEmpty)
+        obj.put("forceHwidAuth", forceHwidAuth)
         obj.put("wifiShareEnabled", wifiShareEnabled)
         obj.put("wifiSharePort", wifiSharePort)
         obj.put("allowWifiShare", allowWifiShare)
@@ -154,6 +156,7 @@ data class VpnConfig(
                 udpgwEnabled = obj.optBoolean("udpgwEnabled", true),
                 udpgwPort = obj.optInt("udpgwPort", 7300).coerceIn(1, 65535),
                 useHwidWhenEmpty = obj.optBoolean("useHwidWhenEmpty", true),
+                forceHwidAuth = obj.optBoolean("forceHwidAuth", false),
                 wifiShareEnabled = obj.optBoolean("wifiShareEnabled", false),
                 wifiSharePort = obj.optInt("wifiSharePort", 8080).coerceIn(1024, 65535),
                 allowWifiShare = obj.optBoolean("allowWifiShare", true),
