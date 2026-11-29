@@ -44,6 +44,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.hcyoni.vpn.BuildConfig
 import com.hcyoni.vpn.R
 import com.hcyoni.vpn.data.ConfigStore
+import com.hcyoni.vpn.data.PanelRepository
 import com.hcyoni.vpn.databinding.DialogSaveConfigBinding
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.ssh.WifiShareProxyServer
@@ -484,7 +485,7 @@ object SaveAndDialogsHelper {
     fun showFullSettingsDialog(
         context: Context,
         current: VpnConfig,
-        onApply: (VpnConfig) -> Unit
+        onApply: (updatedConfig: VpnConfig, panelUrlChanged: Boolean) -> Unit
     ) {
         val scroll = ScrollView(context)
         val box = LinearLayout(context).apply {
@@ -492,6 +493,12 @@ object SaveAndDialogsHelper {
             setPadding(48, 20, 48, 12)
         }
 
+        val oldPanelUrl = ConfigStore.loadPanelUrl(context)
+        val etPanelUrl = EditText(context).apply {
+            hint = "URL del Panel (ej: http://142.249.120.240:8090)"
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setText(oldPanelUrl)
+        }
         val swUdpgw = CheckBox(context).apply {
             text = "Modo Juegos / UDP (BadVPN UDPGW)"
             isChecked = current.udpgwEnabled
@@ -547,7 +554,7 @@ object SaveAndDialogsHelper {
         }
 
         listOf(
-            swUdpgw, etPort, swDns, etDns1, etDns2, etKeepAlive,
+            etPanelUrl, swUdpgw, etPort, swDns, etDns1, etDns2, etKeepAlive,
             swHwidAuto, swReconnect, swBoot, swIpv6, btnBattery, btnAlwaysVpn
         ).forEach { box.addView(it) }
         scroll.addView(box)
@@ -556,6 +563,10 @@ object SaveAndDialogsHelper {
             .setTitle("Ajustes de HC YONI")
             .setView(scroll)
             .setPositiveButton("Guardar") { _, _ ->
+                val newUrl = etPanelUrl.text?.toString()?.trim()?.trimEnd('/').orEmpty()
+                    .ifBlank { PanelRepository.DEFAULT_PANEL_URL }
+                ConfigStore.savePanelUrl(context, newUrl)
+
                 val port = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 7300
                 val d1 = etDns1.text?.toString()?.trim().orEmpty().ifBlank { "8.8.8.8" }
                 val d2 = etDns2.text?.toString()?.trim().orEmpty().ifBlank { "1.1.1.1" }
@@ -572,7 +583,8 @@ object SaveAndDialogsHelper {
                         autoReconnect = swReconnect.isChecked,
                         autoStartOnBoot = swBoot.isChecked,
                         enableIpv6 = swIpv6.isChecked
-                    )
+                    ),
+                    newUrl != oldPanelUrl
                 )
             }
             .setNegativeButton("Cancelar", null)
@@ -621,11 +633,11 @@ object SaveAndDialogsHelper {
             $myHwid
             
             Funciones principales:
+            • Servidores en la nube sincronizados directo desde PANEL YONI.
             • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
             • Los archivos .yoni recibidos por WhatsApp se abren directamente con HC YONI.
             • Modo Gaming Exclusivo: concentra 100% del internet solo en tus juegos elegidos.
             • Túnel persistente en proceso separado (:vpn) aunque cierres la app.
-            • Juegos UDPGW activo por defecto en puerto 7300.
         """.trimIndent()
 
         MaterialAlertDialogBuilder(context)
