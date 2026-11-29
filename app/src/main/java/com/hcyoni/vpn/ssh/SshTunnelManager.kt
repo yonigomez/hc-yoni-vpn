@@ -5,14 +5,21 @@ import com.hcyoni.vpn.data.VpnStateBus
 import com.hcyoni.vpn.model.LogLevel
 import com.hcyoni.vpn.model.VpnConfig
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Logger
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+
+class SshAuthException(
+    message: String,
+    val isAccountExpired: Boolean
+) : IOException(message)
 
 class SshTunnelManager {
 
@@ -20,12 +27,23 @@ class SshTunnelManager {
     var session: Session? = null
         private set
 
+    @Volatile
+    var lastServerHint: String = ""
+        private set
+
+    fun lastHintIndicatesExpired(): Boolean {
+        val h = lastServerHint.lowercase()
+        return h.contains("expir") || h.contains("vencid") || h.contains("renovar") ||
+            h.contains("caduc") || h.contains("suspend")
+    }
+
     fun connect(
         config: VpnConfig,
         deviceHwid: String,
         socketProtector: (Socket) -> Unit
     ): Session {
         disconnect()
+        lastServerHint = ""
         VpnStateBus.setServerBanner(null)
 
         val hideServer = config.lockServerAndProxy
@@ -35,6 +53,10 @@ class SshTunnelManager {
             override fun isEnabled(level: Int): Boolean = level >= Logger.WARN
             override fun log(level: Int, message: String?) {
                 if (message.isNullOrBlank()) return
+                val lower = message.lowercase()
+                if (lower.contains("expir") || lower.contains("vencid") || lower.contains("disconnect")) {
+                    lastServerHint = message
+                }
                 if (hideServer && (message.contains("Permanently added", ignoreCase = true) ||
                         (config.sshHost.isNotBlank() && message.contains(config.sshHost, ignoreCase = true)))
                 ) {
@@ -57,7 +79,7 @@ class SshTunnelManager {
         val effectivePassword = if (usingHwidAuto) deviceHwid else config.password
 
         if (effectiveUsername.isBlank()) {
-            throw IllegalStateException("Falta el usuario SSH (o activa autenticación por HWID)")
+            throw SshAuthException("Falta ingresar el Usuario SSH (o activa autologin por HWID)", false)
         }
 
         if (usingHwidAuto) {
@@ -107,7 +129,9 @@ class SshTunnelManager {
             override fun promptYesNo(message: String?): Boolean = true
             override fun showMessage(message: String?) {
                 val clean = message?.trim().orEmpty()
-                if (clean.isNotEmpty() && !config.hideServerBanner) {
+                if (clean.isEmpty()) return
+                lastServerHint = clean
+                if (!config.hideServerBanner) {
                     VpnStateBus.log("Mensaje VPS", "Mensaje del servidor:", LogLevel.INFO)
                     VpnStateBus.logHtmlBanner("Banner VPS", clean)
                 }
@@ -120,6 +144,10 @@ class SshTunnelManager {
                 prompt: Array<out String>?,
                 echo: BooleanArray?
             ): Array<String> {
+                val info = listOfNotNull(name, instruction, prompt?.joinToString(" "))
+                    .joinToString(" ")
+                    .trim()
+                if (info.isNotEmpty()) lastServerHint = info
                 val count = prompt?.size ?: 0
                 return Array(count) { effectivePassword }
             }
@@ -135,7 +163,6 @@ class SshTunnelManager {
             }
 
             override fun getInputStream(socket: Socket): InputStream {
-                // Este hilo es exactamente Session.run() de JSch: le damos prioridad alta en CPU
                 try {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
                 } catch (_: Throwable) {
@@ -157,7 +184,31 @@ class SshTunnelManager {
             else -> "Autenticando usuario '$effectiveUsername' en ${config.sshHost}:${config.sshPort}..."
         }
         VpnStateBus.log("SSH", authMsg, LogLevel.INFO)
-        newSession.connect(20_000)
+
+        try {
+            newSession.connect(20_000)
+        } catch (je: JSchException) {
+            val msg = je.message.orEmpty()
+            val isAuthError = msg.contains("Auth fail", ignoreCase = true) ||
+                msg.contains("Auth cancel", ignoreCase = true) ||
+                msg.contains("USERAUTH fail", ignoreCase = true)
+
+            if (lastHintIndicatesExpired()) {
+                val expiredTxt = "Tu cuenta está vencida en el servidor. ¡Es hora de renovar!"
+                VpnStateBus.log("Cuenta", "❌ $expiredTxt", LogLevel.ERROR)
+                throw SshAuthException(expiredTxt, isAccountExpired = true)
+            }
+            if (isAuthError) {
+                val badCredsTxt = if (usingHwidAuto) {
+                    "Tu HWID no está autorizado o tu cuenta está vencida. ¡Es hora de renovar o registrar tu HWID!"
+                } else {
+                    "Usuario o contraseña incorrectos (o cuenta vencida en la VPS). Revisa tus datos o renueva tu acceso."
+                }
+                VpnStateBus.log("Acceso", "❌ $badCredsTxt", LogLevel.ERROR)
+                throw SshAuthException(badCredsTxt, isAccountExpired = false)
+            }
+            throw je
+        }
 
         VpnStateBus.log(
             "SSH",
