@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -17,13 +19,16 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -37,6 +42,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.hcyoni.vpn.BuildConfig
+import com.hcyoni.vpn.R
 import com.hcyoni.vpn.data.ConfigStore
 import com.hcyoni.vpn.databinding.DialogSaveConfigBinding
 import com.hcyoni.vpn.model.VpnConfig
@@ -59,16 +65,31 @@ object SaveAndDialogsHelper {
         val shareFile: File
     )
 
+    private data class AppEntry(
+        val label: String,
+        val packageName: String,
+        val icon: Drawable
+    )
+
     @SuppressLint("SetJavaScriptEnabled")
     fun configureBannerWebView(webView: WebView, context: Context) {
         webView.setBackgroundColor(Color.TRANSPARENT)
+        webView.isNestedScrollingEnabled = false
+        webView.isVerticalScrollBarEnabled = false
+        webView.isHorizontalScrollBarEnabled = false
         webView.settings.apply {
             javaScriptEnabled = false
             allowFileAccess = false
             allowContentAccess = false
             loadsImagesAutomatically = false
+            useWideViewPort = false
+            loadWithOverviewMode = false
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                view?.post { view.requestLayout() }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
@@ -100,17 +121,22 @@ object SaveAndDialogsHelper {
             <!DOCTYPE html>
             <html>
             <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
             <style>
-              body {
+              * {
+                max-width: 100% !important;
+                box-sizing: border-box;
+                overflow-wrap: anywhere;
+                word-wrap: break-word;
+              }
+              html, body {
                 margin: 0;
-                padding: 8px 6px;
+                padding: 8px 6px 20px 6px;
                 background: transparent;
-                color: #F1F5F9;
+                color: #F8FAFC;
                 font-family: sans-serif;
                 font-size: 13px;
                 line-height: 1.45;
-                word-wrap: break-word;
               }
               hr {
                 border: none;
@@ -118,7 +144,7 @@ object SaveAndDialogsHelper {
                 margin: 10px 0;
               }
               a {
-                color: #00E5FF;
+                color: #00F0FF;
                 text-decoration: none;
               }
             </style>
@@ -128,30 +154,6 @@ object SaveAndDialogsHelper {
         """.trimIndent()
 
         webView.loadDataWithBaseURL(null, doc, "text/html", "UTF-8", null)
-    }
-
-    fun showFullBannerDialog(context: Context, title: String, htmlOrText: String) {
-        val wv = WebView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (context.resources.displayMetrics.heightPixels * 0.60).toInt()
-            )
-        }
-        configureBannerWebView(wv, context)
-        renderHtmlIntoWebView(wv, htmlOrText)
-
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B111E"))
-            setPadding(16, 12, 16, 8)
-            addView(wv)
-        }
-
-        MaterialAlertDialogBuilder(context)
-            .setTitle(title)
-            .setView(container)
-            .setPositiveButton("Cerrar", null)
-            .show()
     }
 
     fun showEncryptedSaveDialog(
@@ -453,10 +455,10 @@ object SaveAndDialogsHelper {
                 IP detectada en tu Zona Wi-Fi: $lanIp
                 Puerto: ${current.wifiSharePort}
 
-                Cómo conectar otro celular o PC:
-                1. Activa aquí el Proxy y enciende tu Zona Wi-Fi (Hotspot).
-                2. En el otro dispositivo, conéctate a tu Wi-Fi y entra en Ajustes de red → Proxy → Manual.
-                3. Escribe Servidor: $lanIp y Puerto: ${etPort.text} y guarda.
+                Nota: En Android sin Root, el otro teléfono debe poner IP y Puerto 1 sola vez (luego queda guardado en ese Wi-Fi):
+                1. Activa aquí el Proxy y enciende tu Zona Wi-Fi.
+                2. En el otro dispositivo: Ajustes Wi-Fi → Proxy → Manual.
+                3. Servidor: $lanIp | Puerto: ${etPort.text}.
             """.trimIndent()
         }
 
@@ -465,7 +467,7 @@ object SaveAndDialogsHelper {
         box.addView(tvGuide)
 
         MaterialAlertDialogBuilder(context)
-            .setTitle("Pasar Wi-Fi (Sin Root)")
+            .setTitle("Pasar Wi-Fi (Hotspot)")
             .setView(box)
             .setPositiveButton("Aplicar") { _, _ ->
                 val p = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 8080
@@ -621,9 +623,9 @@ object SaveAndDialogsHelper {
             Funciones principales:
             • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
             • Los archivos .yoni recibidos por WhatsApp se abren directamente con HC YONI.
-            • Conexión persistente en proceso separado (:vpn) aunque cierres la ventana.
+            • Modo Gaming Exclusivo: concentra 100% del internet solo en tus juegos elegidos.
+            • Túnel persistente en proceso separado (:vpn) aunque cierres la app.
             • Juegos UDPGW activo por defecto en puerto 7300.
-            • Pasar Wi-Fi integrado en puerto 8080 (sin Root).
         """.trimIndent()
 
         MaterialAlertDialogBuilder(context)
@@ -639,7 +641,53 @@ object SaveAndDialogsHelper {
         currentExcluded: Set<String>,
         onSaved: (Set<String>) -> Unit
     ) {
-        Toast.makeText(activity, "Cargando aplicaciones...", Toast.LENGTH_SHORT).show()
+        showAppIconSelectorDialog(
+            activity = activity,
+            title = "Apps fuera del túnel VPN",
+            subtitle = "Las apps marcadas aquí usarán tu conexión normal sin pasar por la VPN.",
+            initialSelected = currentExcluded,
+            showEnableSwitch = false,
+            initialSwitchOn = true,
+            switchLabel = "",
+            onSaved = { _, selected -> onSaved(selected) }
+        )
+    }
+
+    fun showGamingModeDialog(
+        activity: AppCompatActivity,
+        current: VpnConfig,
+        onSaved: (gamingOn: Boolean, gamingApps: Set<String>) -> Unit
+    ) {
+        showAppIconSelectorDialog(
+            activity = activity,
+            title = "Modo Gaming Exclusivo",
+            subtitle = "Cuando está activo, SOLO los juegos/apps marcados reciben el internet de la VPN. El resto de apps no tendrán datos para evitar lag.",
+            initialSelected = current.gamingAllowedApps,
+            showEnableSwitch = true,
+            initialSwitchOn = current.gamingModeOnly,
+            switchLabel = "Concentrar internet solo en apps elegidas",
+            onSaved = { enabled, selected ->
+                if (enabled && selected.isEmpty()) {
+                    Toast.makeText(activity, "Marca al menos 1 juego para activar Modo Gaming", Toast.LENGTH_LONG).show()
+                    onSaved(false, selected)
+                } else {
+                    onSaved(enabled, selected)
+                }
+            }
+        )
+    }
+
+    private fun showAppIconSelectorDialog(
+        activity: AppCompatActivity,
+        title: String,
+        subtitle: String,
+        initialSelected: Set<String>,
+        showEnableSwitch: Boolean,
+        initialSwitchOn: Boolean,
+        switchLabel: String,
+        onSaved: (enabled: Boolean, selected: Set<String>) -> Unit
+    ) {
+        Toast.makeText(activity, "Cargando aplicaciones e íconos...", Toast.LENGTH_SHORT).show()
         activity.lifecycleScope.launch {
             val installed = withContext(Dispatchers.IO) {
                 val pm = activity.packageManager
@@ -650,36 +698,123 @@ object SaveAndDialogsHelper {
                         (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
                             pm.getLaunchIntentForPackage(it.packageName) != null
                     }
-                    .map { it.loadLabel(pm).toString() to it.packageName }
-                    .sortedBy { it.first.lowercase(Locale.getDefault()) }
+                    .map { app ->
+                        AppEntry(
+                            label = app.loadLabel(pm).toString(),
+                            packageName = app.packageName,
+                            icon = app.loadIcon(pm)
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<AppEntry> { initialSelected.contains(it.packageName) }
+                            .thenBy { it.label.lowercase(Locale.getDefault()) }
+                    )
                     .toList()
             }
             if (activity.isFinishing || activity.isDestroyed) return@launch
 
-            val selected = currentExcluded.toMutableSet()
+            val selected = initialSelected.toMutableSet()
             var filtered = installed
 
             val box = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(40, 20, 40, 10)
+                setPadding(36, 16, 36, 8)
             }
-            val search = EditText(activity).apply { hint = "Buscar aplicación..." }
-            val list = ListView(activity).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE }
 
-            fun refresh() {
-                list.adapter = ArrayAdapter(
-                    activity,
-                    android.R.layout.simple_list_item_multiple_choice,
-                    filtered.map { "${it.first}\n${it.second}" }
-                )
-                filtered.forEachIndexed { idx, pair ->
-                    list.setItemChecked(idx, selected.contains(pair.second))
+            val tvSub = TextView(activity).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(activity, R.color.text_secondary))
+                setPadding(4, 0, 4, 12)
+            }
+            box.addView(tvSub)
+
+            val swToggle = if (showEnableSwitch) {
+                MaterialSwitch(activity).apply {
+                    text = switchLabel
+                    isChecked = initialSwitchOn
+                    setPadding(4, 0, 4, 12)
+                }.also { box.addView(it) }
+            } else {
+                null
+            }
+
+            val search = EditText(activity).apply {
+                hint = "Buscar aplicación..."
+                setTextColor(ContextCompat.getColor(activity, R.color.text_primary))
+            }
+            box.addView(search)
+
+            val list = ListView(activity).apply {
+                dividerHeight = 1
+            }
+
+            val adapter = object : BaseAdapter() {
+                override fun getCount(): Int = filtered.size
+                override fun getItem(position: Int): AppEntry = filtered[position]
+                override fun getItemId(position: Int): Long = position.toLong()
+
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val item = filtered[position]
+                    val density = activity.resources.displayMetrics.density
+                    val row = (convertView as? LinearLayout) ?: LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        val pH = (8 * density).toInt()
+                        val pV = (10 * density).toInt()
+                        setPadding(pH, pV, pH, pV)
+
+                        val iv = ImageView(activity).apply {
+                            id = android.R.id.icon
+                            val size = (40 * density).toInt()
+                            layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                                marginEnd = (12 * density).toInt()
+                            }
+                        }
+                        val textCol = LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                            val tvTitle = TextView(activity).apply {
+                                id = android.R.id.text1
+                                textSize = 14f
+                                typeface = Typeface.DEFAULT_BOLD
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                                setTextColor(ContextCompat.getColor(activity, R.color.text_primary))
+                            }
+                            val tvPkg = TextView(activity).apply {
+                                id = android.R.id.text2
+                                textSize = 11f
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                                setTextColor(ContextCompat.getColor(activity, R.color.text_secondary))
+                            }
+                            addView(tvTitle)
+                            addView(tvPkg)
+                        }
+                        val cb = CheckBox(activity).apply {
+                            id = android.R.id.checkbox
+                            isClickable = false
+                            isFocusable = false
+                        }
+                        addView(iv)
+                        addView(textCol)
+                        addView(cb)
+                    }
+
+                    row.findViewById<ImageView>(android.R.id.icon).setImageDrawable(item.icon)
+                    row.findViewById<TextView>(android.R.id.text1).text = item.label
+                    row.findViewById<TextView>(android.R.id.text2).text = item.packageName
+                    row.findViewById<CheckBox>(android.R.id.checkbox).isChecked = selected.contains(item.packageName)
+                    return row
                 }
             }
 
+            list.adapter = adapter
             list.setOnItemClickListener { _, _, pos, _ ->
-                val pkg = filtered[pos].second
-                if (list.isItemChecked(pos)) selected.add(pkg) else selected.remove(pkg)
+                val pkg = filtered[pos].packageName
+                if (selected.contains(pkg)) selected.remove(pkg) else selected.add(pkg)
+                adapter.notifyDataSetChanged()
             }
 
             search.addTextChangedListener(object : TextWatcher {
@@ -688,15 +823,13 @@ object SaveAndDialogsHelper {
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
                     filtered = if (q.isEmpty()) installed else installed.filter {
-                        it.first.lowercase(Locale.getDefault()).contains(q) ||
-                            it.second.lowercase(Locale.getDefault()).contains(q)
+                        it.label.lowercase(Locale.getDefault()).contains(q) ||
+                            it.packageName.lowercase(Locale.getDefault()).contains(q)
                     }
-                    refresh()
+                    adapter.notifyDataSetChanged()
                 }
             })
 
-            refresh()
-            box.addView(search)
             box.addView(
                 list,
                 LinearLayout.LayoutParams(
@@ -706,9 +839,11 @@ object SaveAndDialogsHelper {
             )
 
             MaterialAlertDialogBuilder(activity)
-                .setTitle("Apps fuera del túnel VPN")
+                .setTitle(title)
                 .setView(box)
-                .setPositiveButton("Guardar") { _, _ -> onSaved(selected.toSet()) }
+                .setPositiveButton("Guardar") { _, _ ->
+                    onSaved(swToggle?.isChecked ?: true, selected.toSet())
+                }
                 .setNegativeButton("Cancelar", null)
                 .show()
         }
