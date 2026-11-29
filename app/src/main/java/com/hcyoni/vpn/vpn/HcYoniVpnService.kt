@@ -84,11 +84,13 @@ class HcYoniVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        VpnStateBus.initAsService(this)
         ensureNotificationChannel()
         registerNetworkTracking()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        VpnStateBus.initAsService(this)
         ensureNotificationChannel()
         startForegroundCompat(buildNotification("Preparando túnel SSH..."))
 
@@ -125,6 +127,13 @@ class HcYoniVpnService : VpnService() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // La interfaz se cerró, pero el proceso :vpn mantiene vivo el túnel hasta que el usuario desconecte
+        if (shouldRun) {
+            VpnStateBus.log("VPN", "Pantalla cerrada; túnel activo en segundo plano", LogLevel.INFO)
+        }
+    }
+
     override fun onRevoke() {
         VpnStateBus.log("VPN", "Permiso VPN revocado por el sistema o usuario", LogLevel.WARN)
         stopVpnCompletely(userInitiated = true)
@@ -136,6 +145,8 @@ class HcYoniVpnService : VpnService() {
         unregisterNetworkTracking()
         teardownPipeline()
         releaseLocks()
+        VpnStateBus.resetStats()
+        VpnStateBus.updateState(VpnState.DISCONNECTED, "Desconectado")
         serviceScope.cancel()
         super.onDestroy()
     }
