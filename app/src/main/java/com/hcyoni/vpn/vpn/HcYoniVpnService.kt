@@ -16,6 +16,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.hcyoni.vpn.R
@@ -85,6 +86,10 @@ class HcYoniVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         VpnStateBus.initAsService(this)
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+        } catch (_: Throwable) {
+        }
         ensureNotificationChannel()
         registerNetworkTracking()
     }
@@ -109,6 +114,19 @@ class HcYoniVpnService : VpnService() {
             return START_STICKY
         }
 
+        if (intent?.action == ACTION_RECONNECT_TUN) {
+            if (!shouldRun) {
+                stopForegroundAndSelf()
+                return START_NOT_STICKY
+            }
+            val cfg = ConfigStore.loadConfig(this)
+            VpnStateBus.log("VPN", "Aplicando cambios de apps / Modo Gaming...", LogLevel.INFO)
+            engineJob?.cancel()
+            teardownPipeline()
+            startEngine(cfg)
+            return START_STICKY
+        }
+
         val config = ConfigStore.loadConfig(this)
         val validationError = validateSecurityConstraints(config)
         if (validationError != null) {
@@ -128,9 +146,8 @@ class HcYoniVpnService : VpnService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // La interfaz se cerró, pero el proceso :vpn mantiene vivo el túnel hasta que el usuario desconecte
         if (shouldRun) {
-            VpnStateBus.log("VPN", "Pantalla cerrada; túnel activo en segundo plano", LogLevel.INFO)
+            VpnStateBus.log("VPN", "Pantalla cerrada; túnel activo a máxima velocidad", LogLevel.INFO)
         }
     }
 
@@ -308,8 +325,20 @@ class HcYoniVpnService : VpnService() {
 
         val connectedAt = System.currentTimeMillis()
         val label = visibleServerLabel(config)
-        VpnStateBus.updateState(VpnState.CONNECTED, "Conectado • $label")
-        VpnStateBus.log("VPN", "Túnel TUN activo — Navegación y Juegos listos", LogLevel.SUCCESS)
+        val gamingActive = config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()
+        VpnStateBus.updateState(
+            VpnState.CONNECTED,
+            if (gamingActive) "Conectado (Gaming Exclusivo) • $label" else "Conectado • $label"
+        )
+        VpnStateBus.log(
+            "VPN",
+            if (gamingActive) {
+                "Túnel activo en MODO GAMING (${config.gamingAllowedApps.size} app(s) exclusivas)"
+            } else {
+                "Túnel TUN activo — Navegación y Juegos listos"
+            },
+            LogLevel.SUCCESS
+        )
         updateNotification("Conectado (0h 00m) • $label")
 
         startStatsLoop(socks, connectedAt)
@@ -392,16 +421,27 @@ class HcYoniVpnService : VpnService() {
             }
         }
 
-        try {
-            builder.addDisallowedApplication(packageName)
-        } catch (_: Exception) {
-        }
-
-        for (pkg in config.excludedApps) {
-            if (pkg != packageName) {
-                try {
-                    builder.addDisallowedApplication(pkg)
-                } catch (_: Exception) {
+        if (config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()) {
+            // Modo Gaming Exclusivo: SOLO estas apps reciben tráfico del túnel VPN
+            for (pkg in config.gamingAllowedApps) {
+                if (pkg != packageName) {
+                    try {
+                        builder.addAllowedApplication(pkg)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } else {
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (_: Exception) {
+            }
+            for (pkg in config.excludedApps) {
+                if (pkg != packageName) {
+                    try {
+                        builder.addDisallowedApplication(pkg)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -444,7 +484,10 @@ class HcYoniVpnService : VpnService() {
         statsJob = serviceScope.launch {
             var lastTx = 0L
             var lastRx = 0L
+            var tick = 0
             while (isActive && shouldRun) {
+                tick++
+                val uiVisible = VpnStateBus.isUiVisible(this@HcYoniVpnService)
                 val tx = socks.txBytes.get()
                 val rx = socks.rxBytes.get()
                 val txRate = (tx - lastTx).coerceAtLeast(0L)
@@ -452,6 +495,8 @@ class HcYoniVpnService : VpnService() {
                 lastTx = tx
                 lastRx = rx
 
+                // Si la pantalla está cerrada, evitamos escribir en disco y enviar broadcasts cada segundo
+                val shouldBroadcast = uiVisible || (tick % 10 == 0)
                 VpnStateBus.updateStats(
                     TrafficStats(
                         txBytes = tx,
@@ -459,22 +504,25 @@ class HcYoniVpnService : VpnService() {
                         txRateBps = txRate,
                         rxRateBps = rxRate,
                         connectedSinceMs = connectedSinceMs
-                    )
+                    ),
+                    persistAndBroadcast = shouldBroadcast
                 )
 
-                val elapsedSec = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
-                val hrs = elapsedSec / 3600L
-                val mins = (elapsedSec % 3600L) / 60L
-                updateNotification(
-                    String.format(
-                        Locale.US,
-                        "Conectado (%dh %02dm) • ↓ %s  ↑ %s",
-                        hrs,
-                        mins,
-                        formatRate(rxRate),
-                        formatRate(txRate)
+                if (uiVisible || (tick % 2 == 0)) {
+                    val elapsedSec = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                    val hrs = elapsedSec / 3600L
+                    val mins = (elapsedSec % 3600L) / 60L
+                    updateNotification(
+                        String.format(
+                            Locale.US,
+                            "Conectado (%dh %02dm) • ↓ %s  ↑ %s",
+                            hrs,
+                            mins,
+                            formatRate(rxRate),
+                            formatRate(txRate)
+                        )
                     )
-                )
+                }
                 delay(1_000)
             }
         }
@@ -674,6 +722,7 @@ class HcYoniVpnService : VpnService() {
         const val ACTION_CONNECT = "com.hcyoni.vpn.ACTION_CONNECT"
         const val ACTION_DISCONNECT = "com.hcyoni.vpn.ACTION_DISCONNECT"
         const val ACTION_REFRESH_WIFI_SHARE = "com.hcyoni.vpn.ACTION_REFRESH_WIFI_SHARE"
+        const val ACTION_RECONNECT_TUN = "com.hcyoni.vpn.ACTION_RECONNECT_TUN"
         private const val CHANNEL_ID = "hc_yoni_vpn_channel"
         private const val NOTIFICATION_ID = 1001
     }
