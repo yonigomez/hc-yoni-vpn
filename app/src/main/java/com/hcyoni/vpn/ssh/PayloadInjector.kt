@@ -19,6 +19,8 @@ import java.net.SocketAddress
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Matcher
 import java.util.regex.Pattern
@@ -147,6 +149,7 @@ object PayloadInjector {
                 expectedRequests = expectedRequests,
                 sentHostHeader = sentHostHeader,
                 hidePayload = hidePayload,
+                expiryDateMillis = effectiveConfig.expiryDateMillis,
                 onLog = onLog
             )
 
@@ -157,6 +160,7 @@ object PayloadInjector {
                 rawSocket.close()
             } catch (_: Exception) {
             }
+            if (t is SshAuthException) throw t
             throw if (t is IOException) t else IOException(t.message ?: "Error al inyectar payload", t)
         }
     }
@@ -280,6 +284,7 @@ object PayloadInjector {
         expectedRequests: Int,
         sentHostHeader: String,
         hidePayload: Boolean,
+        expiryDateMillis: Long,
         onLog: (String, LogLevel) -> Unit
     ): Socket {
         val rawIn = socket.getInputStream()
@@ -329,6 +334,9 @@ object PayloadInjector {
                 }
             }
 
+            // Anti-trampa de reloj: comparar la fecha real enviada por el servidor con el vencimiento
+            verifyServerDateAgainstExpiry(headers["date"], expiryDateMillis)
+
             responsesRead++
             val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
             val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
@@ -374,7 +382,8 @@ object PayloadInjector {
                         }
                         if (nextPrefix.startsWith("HTTP/", ignoreCase = true)) {
                             return awaitRemainingAfterPrefix(
-                                socket, probe.copyOf(n), rawIn, expectedRequests, sentHostHeader, hidePayload, onLog, responsesRead
+                                socket, probe.copyOf(n), rawIn, expectedRequests,
+                                sentHostHeader, hidePayload, expiryDateMillis, onLog, responsesRead
                             )
                         }
                     }
@@ -397,6 +406,20 @@ object PayloadInjector {
         throw IOException("Demasiadas respuestas HTTP sin establecer el túnel (101/200)")
     }
 
+    private fun verifyServerDateAgainstExpiry(dateHeader: String?, expiryDateMillis: Long) {
+        if (expiryDateMillis <= 0L || dateHeader.isNullOrBlank()) return
+        val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
+        val serverTimeMs = try {
+            fmt.parse(dateHeader.trim())?.time ?: return
+        } catch (_: Exception) {
+            return
+        }
+        if (serverTimeMs > expiryDateMillis) {
+            val expiredMsg = "Tu archivo/servidor venció según la hora real del servidor. ¡Es hora de renovar!"
+            throw SshAuthException(expiredMsg, isAccountExpired = true)
+        }
+    }
+
     private fun awaitRemainingAfterPrefix(
         socket: Socket,
         initialPrefix: ByteArray,
@@ -404,12 +427,20 @@ object PayloadInjector {
         expectedRequests: Int,
         sentHostHeader: String,
         hidePayload: Boolean,
+        expiryDateMillis: Long,
         onLog: (String, LogLevel) -> Unit,
         alreadyRead: Int
     ): Socket {
         val combined = SequenceInputStream(ByteArrayInputStream(initialPrefix), rawIn)
         val wrapped = wrapWithStream(socket, combined)
-        return awaitTunnelReady(wrapped, (expectedRequests - alreadyRead).coerceAtLeast(1), sentHostHeader, hidePayload, onLog)
+        return awaitTunnelReady(
+            wrapped,
+            (expectedRequests - alreadyRead).coerceAtLeast(1),
+            sentHostHeader,
+            hidePayload,
+            expiryDateMillis,
+            onLog
+        )
     }
 
     private fun readLineCrlf(input: InputStream): String? {
