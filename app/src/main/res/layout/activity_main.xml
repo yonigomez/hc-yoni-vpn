@@ -6,7 +6,6 @@
     android:layout_height="match_parent"
     android:background="@color/bg_primary">
 
-    <!-- PANTALLA PRINCIPAL -->
     <LinearLayout
         android:id="@+id/rootContainer"
         android:layout_width="match_parent"
@@ -14,7 +13,6 @@
         android:background="@color/bg_primary"
         android:orientation="vertical">
 
-        <!-- Barra superior futurista -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -88,7 +86,6 @@
                 android:src="@drawable/ic_delete" />
         </LinearLayout>
 
-        <!-- Tarjeta Cyber-Glass de Estado, Horas y Botón Conectar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -156,7 +153,6 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="12.5sp" />
 
-            <!-- Medidores de velocidad en 1 línea nítida -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -220,7 +216,6 @@
                 app:cornerRadius="16dp" />
         </LinearLayout>
 
-        <!-- Pestañas deslizables (Banner aparece a la izquierda solo cuando existe) -->
         <com.google.android.material.tabs.TabLayout
             android:id="@+id/tabLayout"
             android:layout_width="match_parent"
@@ -288,21 +283,14 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/tvDrawerCreator"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Creado por Jonathan Gastón Gómez"
+                    android:layout_marginTop="4dp"
+                    android:text="by: Yoni Gómez"
                     android:textColor="@color/accent_cyan"
-                    android:textSize="12.5sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Contacto: +54 9 3873 063499"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
             </LinearLayout>
 
             <View
@@ -311,7 +299,6 @@
                 android:layout_marginBottom="12dp"
                 android:background="@color/stroke_subtle" />
 
-            <!-- Tarjeta de HWID -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
