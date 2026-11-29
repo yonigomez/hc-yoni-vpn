@@ -1,5 +1,8 @@
 package com.hcyoni.vpn.data
 
+import android.content.Context
+import android.content.Intent
+import android.os.Process
 import com.hcyoni.vpn.model.LogEntry
 import com.hcyoni.vpn.model.LogLevel
 import com.hcyoni.vpn.model.TrafficStats
@@ -7,13 +10,25 @@ import com.hcyoni.vpn.model.VpnState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 object VpnStateBus {
-    private const val MAX_LOGS = 250
+    const val ACTION_IPC_UPDATE = "com.hcyoni.vpn.ACTION_IPC_UPDATE"
+    const val EXTRA_LOGS_CHANGED = "logs_changed"
+
+    private const val MAX_LOGS = 200
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private val diskLock = Any()
+
+    @Volatile
+    private var appContext: Context? = null
+    @Volatile
+    private var isServiceHost: Boolean = false
 
     private val _state = MutableStateFlow(VpnState.DISCONNECTED)
     val state: StateFlow<VpnState> = _state.asStateFlow()
@@ -30,17 +45,35 @@ object VpnStateBus {
     private val _serverBanner = MutableStateFlow<String?>(null)
     val serverBanner: StateFlow<String?> = _serverBanner.asStateFlow()
 
+    fun initAsService(context: Context) {
+        appContext = context.applicationContext
+        isServiceHost = true
+    }
+
+    fun attachUiContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
     fun updateState(newState: VpnState, message: String) {
         _state.value = newState
         _statusMessage.value = message
+        if (isServiceHost) {
+            persistStateSnapshotAndNotify(logsChanged = false)
+        }
     }
 
     fun updateStats(newStats: TrafficStats) {
         _stats.value = newStats
+        if (isServiceHost) {
+            persistStateSnapshotAndNotify(logsChanged = false)
+        }
     }
 
     fun resetStats() {
         _stats.value = TrafficStats()
+        if (isServiceHost) {
+            persistStateSnapshotAndNotify(logsChanged = false)
+        }
     }
 
     fun setServerBanner(banner: String?) {
@@ -73,10 +106,182 @@ object VpnStateBus {
             current + entry
         }
         _logs.value = updated
+        if (isServiceHost) {
+            persistLogsSnapshot()
+            persistStateSnapshotAndNotify(logsChanged = true)
+        }
     }
 
     @Synchronized
     fun clearLogs() {
         _logs.value = emptyList()
+        val ctx = appContext ?: return
+        synchronized(diskLock) {
+            try {
+                File(ctx.filesDir, "vpn_logs_snapshot.json").writeText("[]", Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+        if (isServiceHost) {
+            persistStateSnapshotAndNotify(logsChanged = true)
+        }
+    }
+
+    fun syncFromDisk(context: Context, onlyLogs: Boolean = false) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        syncLogsFromDisk(ctx)
+        if (onlyLogs) return
+
+        val stateFile = File(ctx.filesDir, "vpn_state_snapshot.json")
+        val raw = synchronized(diskLock) {
+            if (stateFile.exists()) {
+                try {
+                    stateFile.readText(Charsets.UTF_8)
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+        } ?: return
+
+        try {
+            val obj = JSONObject(raw)
+            val pid = obj.optInt("pid", -1)
+            val stName = obj.optString("state", VpnState.DISCONNECTED.name)
+            val st = VpnState.entries.firstOrNull { it.name == stName } ?: VpnState.DISCONNECTED
+            val msg = obj.optString("message", "Listo para conectar")
+
+            if (st != VpnState.DISCONNECTED && !isServiceProcessAlive(ctx, pid)) {
+                _state.value = VpnState.DISCONNECTED
+                _statusMessage.value = "Desconectado"
+                _stats.value = TrafficStats()
+                return
+            }
+
+            _state.value = st
+            _statusMessage.value = msg
+            _stats.value = TrafficStats(
+                txBytes = obj.optLong("txBytes", 0L),
+                rxBytes = obj.optLong("rxBytes", 0L),
+                txRateBps = obj.optLong("txRateBps", 0L),
+                rxRateBps = obj.optLong("rxRateBps", 0L),
+                connectedSinceMs = obj.optLong("connectedSinceMs", 0L)
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun syncLogsFromDisk(ctx: Context) {
+        val logsFile = File(ctx.filesDir, "vpn_logs_snapshot.json")
+        val raw = synchronized(diskLock) {
+            if (logsFile.exists()) {
+                try {
+                    logsFile.readText(Charsets.UTF_8)
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+        } ?: return
+
+        try {
+            val arr = JSONArray(raw)
+            val list = ArrayList<LogEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val lvlName = o.optString("level", LogLevel.INFO.name)
+                val lvl = LogLevel.entries.firstOrNull { it.name == lvlName } ?: LogLevel.INFO
+                list.add(
+                    LogEntry(
+                        timestamp = o.optString("ts", ""),
+                        tag = o.optString("tag", ""),
+                        message = o.optString("msg", ""),
+                        level = lvl,
+                        isHtmlBanner = o.optBoolean("html", false)
+                    )
+                )
+            }
+            _logs.value = list
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistStateSnapshotAndNotify(logsChanged: Boolean) {
+        val ctx = appContext ?: return
+        val st = _state.value
+        val msg = _statusMessage.value
+        val s = _stats.value
+
+        val obj = JSONObject().apply {
+            put("pid", Process.myPid())
+            put("state", st.name)
+            put("message", msg)
+            put("txBytes", s.txBytes)
+            put("rxBytes", s.rxBytes)
+            put("txRateBps", s.txRateBps)
+            put("rxRateBps", s.rxRateBps)
+            put("connectedSinceMs", s.connectedSinceMs)
+        }
+
+        val target = File(ctx.filesDir, "vpn_state_snapshot.json")
+        synchronized(diskLock) {
+            try {
+                val tmp = File(ctx.filesDir, "vpn_state_snapshot.json.tmp")
+                tmp.writeText(obj.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(obj.toString(), Charsets.UTF_8)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        try {
+            val intent = Intent(ACTION_IPC_UPDATE).apply {
+                setPackage(ctx.packageName)
+                putExtra(EXTRA_LOGS_CHANGED, logsChanged)
+            }
+            ctx.sendBroadcast(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistLogsSnapshot() {
+        val ctx = appContext ?: return
+        val current = _logs.value
+        val arr = JSONArray()
+        for (e in current) {
+            val o = JSONObject().apply {
+                put("ts", e.timestamp)
+                put("tag", e.tag)
+                put("msg", e.message)
+                put("level", e.level.name)
+                put("html", e.isHtmlBanner)
+            }
+            arr.put(o)
+        }
+        val target = File(ctx.filesDir, "vpn_logs_snapshot.json")
+        synchronized(diskLock) {
+            try {
+                val tmp = File(ctx.filesDir, "vpn_logs_snapshot.json.tmp")
+                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(arr.toString(), Charsets.UTF_8)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun isServiceProcessAlive(context: Context, pid: Int): Boolean {
+        if (pid <= 0) return false
+        return try {
+            val f = File("/proc/$pid/cmdline")
+            f.exists() && f.readText(Charsets.UTF_8).contains(context.packageName)
+        } catch (_: Exception) {
+            false
+        }
     }
 }
