@@ -38,7 +38,6 @@ jobs:
             yes | "$SDKMANAGER" "ndk;27.3.13750724"
             NDK_DIR="${ANDROID_HOME}/ndk/27.3.13750724"
           fi
-          echo "Usando Android NDK: $NDK_DIR"
           rm -rf /tmp/hev-build
           mkdir -p /tmp/hev-build
           git clone --recursive --branch 2.20.0 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-build/jni
@@ -47,17 +46,28 @@ jobs:
           rm -rf "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
           mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
           cp -r libs/* "${GITHUB_WORKSPACE}/app/src/main/jniLibs/"
-          ls -la "${GITHUB_WORKSPACE}/app/src/main/jniLibs/"*
 
       - name: Set up Gradle 9.6.0
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.6.0'
 
-      - name: Build hc Yoni APK
+      - name: Build hc Yoni APK (Signed Release or Debug fallback)
+        env:
+          YONI_KEYSTORE_B64: ${{ secrets.YONI_KEYSTORE_B64 }}
+          YONI_KEYSTORE_PASS: ${{ secrets.YONI_KEYSTORE_PASS }}
+          YONI_KEY_ALIAS: ${{ secrets.YONI_KEY_ALIAS }}
+          YONI_KEY_PASS: ${{ secrets.YONI_KEY_PASS }}
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk hc-yoni.apk
+          if [ -n "$YONI_KEYSTORE_B64" ]; then
+            echo "$YONI_KEYSTORE_B64" | base64 -d > "${GITHUB_WORKSPACE}/app/release.keystore"
+            export YONI_KEYSTORE_PATH="${GITHUB_WORKSPACE}/app/release.keystore"
+            gradle assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk hc-yoni.apk
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk hc-yoni.apk
+          fi
 
       - name: Upload APK direct download
         uses: actions/upload-artifact@v7
