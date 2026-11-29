@@ -74,7 +74,6 @@ class MainActivity : AppCompatActivity() {
 
     private var activeConfig: VpnConfig = VpnConfig()
     private var myHwid: String = ""
-    private var lastBannerTitle = ""
     private var lastBannerContent = ""
 
     private var tabPages: List<TabPageItem> = emptyList()
@@ -159,6 +158,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        VpnStateBus.setUiVisible(this, true)
         VpnStateBus.syncFromDisk(this, onlyLogs = false)
         ContextCompat.registerReceiver(
             this,
@@ -169,6 +169,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        VpnStateBus.setUiVisible(this, false)
         try {
             unregisterReceiver(ipcReceiver)
         } catch (_: Exception) {
@@ -414,6 +415,22 @@ class MainActivity : AppCompatActivity() {
         binding.btnDrawerCopyHwid.setOnClickListener {
             copyClipboard("HWID HC YONI", myHwid, "HWID copiado: $myHwid")
         }
+
+        binding.btnDrawerGamingMode.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            val current = collectConfigFromUi()
+            SaveAndDialogsHelper.showGamingModeDialog(this, current) { gamingOn, gamingApps ->
+                val updated = current.copy(gamingModeOnly = gamingOn, gamingAllowedApps = gamingApps)
+                ConfigStore.saveConfig(this, updated)
+                applyConfigToUi(updated)
+                reapplyTunIfActive()
+                showMsg(
+                    if (gamingOn) "Modo Gaming activado (${gamingApps.size} app(s))"
+                    else "Modo Gaming apagado (internet para todas las apps)"
+                )
+            }
+        }
+
         binding.btnDrawerWifiShare.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             val current = collectConfigFromUi()
@@ -436,6 +453,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         }
+
         binding.btnDrawerSettings.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             val current = collectConfigFromUi()
@@ -445,15 +463,18 @@ class MainActivity : AppCompatActivity() {
                 showMsg("Ajustes guardados")
             }
         }
+
         binding.btnDrawerExcludedApps.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             SaveAndDialogsHelper.showExcludedAppsPicker(this, activeConfig.excludedApps) { chosen ->
                 val updated = collectConfigFromUi().copy(excludedApps = chosen)
                 ConfigStore.saveConfig(this, updated)
                 applyConfigToUi(updated)
-                showMsg("Aplicaciones actualizadas (${chosen.size})")
+                reapplyTunIfActive()
+                showMsg("Aplicaciones excluidas actualizadas (${chosen.size})")
             }
         }
+
         binding.btnDrawerSaveEncrypted.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             openSaveDialog()
@@ -479,12 +500,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnDrawerClearConfig.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             askClearConfig()
-        }
-
-        bannerBinding.btnExpandBannerPage.setOnClickListener {
-            if (lastBannerContent.isNotBlank()) {
-                SaveAndDialogsHelper.showFullBannerDialog(this, lastBannerTitle, lastBannerContent)
-            }
         }
 
         connBinding.switchUseTls.setOnCheckedChangeListener { _, checked ->
@@ -513,6 +528,17 @@ class MainActivity : AppCompatActivity() {
             copyClipboard("HC YONI Logs", logsBinding.tvLogs.text?.toString().orEmpty(), "Registro copiado")
         }
         logsBinding.btnClearLogs.setOnClickListener { VpnStateBus.clearLogs() }
+    }
+
+    private fun reapplyTunIfActive() {
+        val st = VpnStateBus.state.value
+        if (st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING) {
+            startService(
+                Intent(this, HcYoniVpnService::class.java).apply {
+                    action = HcYoniVpnService.ACTION_RECONNECT_TUN
+                }
+            )
+        }
     }
 
     private fun openSaveDialog() {
@@ -655,6 +681,11 @@ class MainActivity : AppCompatActivity() {
         connBinding.etPassword.isEnabled = credEditable
         connBinding.etPrivateKey.isEnabled = credEditable
 
+        binding.btnDrawerGamingMode.text = if (config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()) {
+            "Modo Gaming (Activo: ${config.gamingAllowedApps.size})"
+        } else {
+            "Modo Gaming (Apagado)"
+        }
         binding.btnDrawerExcludedApps.text = "Aplicaciones excluidas (${config.excludedApps.size})"
         binding.btnDrawerWifiShare.text = when {
             !config.allowWifiShare -> "Pasar Wi-Fi (🔒 Bloqueado)"
@@ -728,11 +759,10 @@ class MainActivity : AppCompatActivity() {
     private fun updateFileBannerTab(fileBanner: String) {
         val hasBanner = fileBanner.isNotEmpty()
         val changedContent = fileBanner != lastBannerContent && hasBanner
-        lastBannerTitle = "📢 BANNER DEL SERVIDOR"
         lastBannerContent = fileBanner
 
         if (hasBanner) {
-            bannerBinding.tvBannerPageTitle.text = lastBannerTitle
+            bannerBinding.tvBannerPageTitle.text = "📢 BANNER DEL SERVIDOR"
             SaveAndDialogsHelper.renderHtmlIntoWebView(bannerBinding.webBannerPage, fileBanner)
         }
 
