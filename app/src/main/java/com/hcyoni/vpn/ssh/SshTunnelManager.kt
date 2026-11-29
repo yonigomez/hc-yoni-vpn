@@ -1,5 +1,6 @@
 package com.hcyoni.vpn.ssh
 
+import android.os.Process
 import com.hcyoni.vpn.data.VpnStateBus
 import com.hcyoni.vpn.model.LogLevel
 import com.hcyoni.vpn.model.VpnConfig
@@ -133,7 +134,15 @@ class SshTunnelManager {
                 )
             }
 
-            override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+            override fun getInputStream(socket: Socket): InputStream {
+                // Este hilo es exactamente Session.run() de JSch: le damos prioridad alta en CPU
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                } catch (_: Throwable) {
+                }
+                return socket.getInputStream()
+            }
+
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
         })
 
