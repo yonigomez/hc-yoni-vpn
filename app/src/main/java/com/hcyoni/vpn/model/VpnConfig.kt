@@ -60,6 +60,8 @@ data class VpnConfig(
     val wifiShareEnabled: Boolean = false,
     val wifiSharePort: Int = 8080,
     val allowWifiShare: Boolean = true,
+    val gamingModeOnly: Boolean = false,
+    val gamingAllowedApps: Set<String> = emptySet(),
     val excludedApps: Set<String> = emptySet(),
     val lockPayload: Boolean = false,
     val lockServerAndProxy: Boolean = false,
@@ -105,6 +107,7 @@ data class VpnConfig(
         obj.put("wifiShareEnabled", wifiShareEnabled)
         obj.put("wifiSharePort", wifiSharePort)
         obj.put("allowWifiShare", allowWifiShare)
+        obj.put("gamingModeOnly", gamingModeOnly)
         obj.put("lockPayload", lockPayload)
         obj.put("lockServerAndProxy", lockServerAndProxy)
         obj.put("lockCredentials", lockCredentials)
@@ -116,9 +119,13 @@ data class VpnConfig(
         obj.put("creatorTag", creatorTag)
         obj.put("hideServerBanner", hideServerBanner)
 
-        val arr = JSONArray()
-        excludedApps.sorted().forEach { arr.put(it) }
-        obj.put("excludedApps", arr)
+        val exArr = JSONArray()
+        excludedApps.sorted().forEach { exArr.put(it) }
+        obj.put("excludedApps", exArr)
+
+        val gmArr = JSONArray()
+        gamingAllowedApps.sorted().forEach { gmArr.put(it) }
+        obj.put("gamingAllowedApps", gmArr)
         return obj.toString(2)
     }
 
@@ -129,11 +136,17 @@ data class VpnConfig(
         fun fromJson(raw: String): VpnConfig {
             val obj = JSONObject(raw)
             val excluded = mutableSetOf<String>()
-            val arr = obj.optJSONArray("excludedApps")
-            if (arr != null) {
+            obj.optJSONArray("excludedApps")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val pkg = arr.optString(i, "").trim()
                     if (pkg.isNotEmpty()) excluded.add(pkg)
+                }
+            }
+            val gaming = mutableSetOf<String>()
+            obj.optJSONArray("gamingAllowedApps")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val pkg = arr.optString(i, "").trim()
+                    if (pkg.isNotEmpty()) gaming.add(pkg)
                 }
             }
             return VpnConfig(
@@ -162,6 +175,8 @@ data class VpnConfig(
                 wifiShareEnabled = obj.optBoolean("wifiShareEnabled", false),
                 wifiSharePort = obj.optInt("wifiSharePort", 8080).coerceIn(1024, 65535),
                 allowWifiShare = obj.optBoolean("allowWifiShare", true),
+                gamingModeOnly = obj.optBoolean("gamingModeOnly", false),
+                gamingAllowedApps = gaming,
                 excludedApps = excluded,
                 lockPayload = obj.optBoolean("lockPayload", false),
                 lockServerAndProxy = obj.optBoolean("lockServerAndProxy", false),
