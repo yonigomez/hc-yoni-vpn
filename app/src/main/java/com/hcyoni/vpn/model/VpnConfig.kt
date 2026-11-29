@@ -69,6 +69,7 @@ data class VpnConfig(
     val lockedHwid: String = "",
     val expiryDateMillis: Long = 0L,
     val configNote: String = "",
+    val creatorTag: String = "",
     val hideServerBanner: Boolean = false
 ) {
     fun hasAnyLock(): Boolean {
@@ -112,6 +113,7 @@ data class VpnConfig(
         obj.put("lockedHwid", lockedHwid)
         obj.put("expiryDateMillis", expiryDateMillis)
         obj.put("configNote", configNote)
+        obj.put("creatorTag", creatorTag)
         obj.put("hideServerBanner", hideServerBanner)
 
         val arr = JSONArray()
@@ -169,6 +171,7 @@ data class VpnConfig(
                 lockedHwid = obj.optString("lockedHwid", "").trim(),
                 expiryDateMillis = obj.optLong("expiryDateMillis", 0L),
                 configNote = obj.optString("configNote", ""),
+                creatorTag = obj.optString("creatorTag", "").trim(),
                 hideServerBanner = obj.optBoolean("hideServerBanner", false)
             )
         }
