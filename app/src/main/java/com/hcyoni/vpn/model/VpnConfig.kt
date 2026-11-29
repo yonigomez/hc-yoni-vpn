@@ -36,6 +36,8 @@ data class TrafficStats(
 
 data class VpnConfig(
     val profileName: String = "Servidor HC YONI",
+    val usePanelMode: Boolean = false,
+    val selectedPanelServerId: String = "",
     val sshHost: String = "",
     val sshPort: Int = 22,
     val username: String = "",
@@ -83,6 +85,8 @@ data class VpnConfig(
     fun toJson(includeSecrets: Boolean = true): String {
         val obj = JSONObject()
         obj.put("profileName", profileName)
+        obj.put("usePanelMode", usePanelMode)
+        obj.put("selectedPanelServerId", selectedPanelServerId)
         obj.put("sshHost", sshHost)
         obj.put("sshPort", sshPort)
         obj.put("username", if (includeSecrets && !forceHwidAuth) username else "")
@@ -151,6 +155,8 @@ data class VpnConfig(
             }
             return VpnConfig(
                 profileName = obj.optString("profileName", "Servidor HC YONI"),
+                usePanelMode = obj.optBoolean("usePanelMode", false),
+                selectedPanelServerId = obj.optString("selectedPanelServerId", ""),
                 sshHost = obj.optString("sshHost", "").trim(),
                 sshPort = obj.optInt("sshPort", 22).coerceIn(1, 65535),
                 username = obj.optString("username", "").trim(),
