@@ -54,25 +54,47 @@ object VpnStateBus {
         appContext = context.applicationContext
     }
 
+    fun setUiVisible(context: Context, visible: Boolean) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        synchronized(diskLock) {
+            try {
+                File(ctx.filesDir, "ui_visible.flag").writeText(if (visible) "1" else "0", Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun isUiVisible(context: Context): Boolean {
+        val f = File(context.applicationContext.filesDir, "ui_visible.flag")
+        return synchronized(diskLock) {
+            try {
+                f.exists() && f.readText(Charsets.UTF_8).trim() == "1"
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     fun updateState(newState: VpnState, message: String) {
         _state.value = newState
         _statusMessage.value = message
         if (isServiceHost) {
-            persistStateSnapshotAndNotify(logsChanged = false)
+            persistStateSnapshotAndNotify(logsChanged = false, sendBroadcast = true)
         }
     }
 
-    fun updateStats(newStats: TrafficStats) {
+    fun updateStats(newStats: TrafficStats, persistAndBroadcast: Boolean = true) {
         _stats.value = newStats
-        if (isServiceHost) {
-            persistStateSnapshotAndNotify(logsChanged = false)
+        if (isServiceHost && persistAndBroadcast) {
+            persistStateSnapshotAndNotify(logsChanged = false, sendBroadcast = true)
         }
     }
 
     fun resetStats() {
         _stats.value = TrafficStats()
         if (isServiceHost) {
-            persistStateSnapshotAndNotify(logsChanged = false)
+            persistStateSnapshotAndNotify(logsChanged = false, sendBroadcast = true)
         }
     }
 
@@ -108,7 +130,9 @@ object VpnStateBus {
         _logs.value = updated
         if (isServiceHost) {
             persistLogsSnapshot()
-            persistStateSnapshotAndNotify(logsChanged = true)
+            val ctx = appContext
+            val send = ctx == null || isUiVisible(ctx)
+            persistStateSnapshotAndNotify(logsChanged = true, sendBroadcast = send)
         }
     }
 
@@ -123,7 +147,7 @@ object VpnStateBus {
             }
         }
         if (isServiceHost) {
-            persistStateSnapshotAndNotify(logsChanged = true)
+            persistStateSnapshotAndNotify(logsChanged = true, sendBroadcast = true)
         }
     }
 
@@ -209,7 +233,7 @@ object VpnStateBus {
         }
     }
 
-    private fun persistStateSnapshotAndNotify(logsChanged: Boolean) {
+    private fun persistStateSnapshotAndNotify(logsChanged: Boolean, sendBroadcast: Boolean) {
         val ctx = appContext ?: return
         val st = _state.value
         val msg = _statusMessage.value
@@ -238,13 +262,15 @@ object VpnStateBus {
             }
         }
 
-        try {
-            val intent = Intent(ACTION_IPC_UPDATE).apply {
-                setPackage(ctx.packageName)
-                putExtra(EXTRA_LOGS_CHANGED, logsChanged)
+        if (sendBroadcast) {
+            try {
+                val intent = Intent(ACTION_IPC_UPDATE).apply {
+                    setPackage(ctx.packageName)
+                    putExtra(EXTRA_LOGS_CHANGED, logsChanged)
+                }
+                ctx.sendBroadcast(intent)
+            } catch (_: Exception) {
             }
-            ctx.sendBroadcast(intent)
-        } catch (_: Exception) {
         }
     }
 
