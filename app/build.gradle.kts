@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
 }
@@ -10,8 +12,21 @@ android {
         applicationId = "com.hcyoni.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "5.0.0"
+        versionCode = 6
+        versionName = "6.0.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("YONI_KEYSTORE_PATH") ?: "release.keystore"
+            val ksFile = file(ksPath)
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("YONI_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("YONI_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("YONI_KEY_PASS") ?: ""
+            }
+        }
     }
 
     buildFeatures {
@@ -21,6 +36,10 @@ android {
 
     buildTypes {
         release {
+            val ksFile = file(System.getenv("YONI_KEYSTORE_PATH") ?: "release.keystore")
+            if (ksFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
