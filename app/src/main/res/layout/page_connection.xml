@@ -11,8 +11,117 @@
         android:orientation="vertical"
         android:padding="14dp">
 
-        <!-- Tarjeta Futurista 1: Servidor y Acceso SSH -->
+        <!-- Selector de modo: Servidores del Panel vs Manual -->
         <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/bg_cyber_card"
+            android:orientation="horizontal"
+            android:padding="6dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnModePanel"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="🌐 Servidores Panel"
+                android:textColor="@color/bg_primary"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/accent_cyan"
+                app:cornerRadius="12dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnModeManual"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="✏️ Host / IP Manual"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp"
+                app:cornerRadius="12dp"
+                app:strokeColor="@color/stroke_subtle" />
+        </LinearLayout>
+
+        <!-- Lista de Servidores desde tu Panel -->
+        <LinearLayout
+            android:id="@+id/cardPanelServers"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/bg_cyber_card"
+            android:orientation="vertical"
+            android:padding="14dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:letterSpacing="0.06"
+                    android:text="🌐 SERVIDORES DISPONIBLES"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRefreshPanelServers"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Actualizar"
+                    android:textColor="@color/accent_green"
+                    android:textSize="11.5sp"
+                    app:strokeColor="@color/stroke_subtle" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvSelectedPanelServer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:text="Toca un servidor de la lista para seleccionarlo"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/llPanelServersList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <TextView
+                android:id="@+id/tvPanelServersEmpty"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:paddingVertical="18dp"
+                android:text="No hay servidores guardados del Panel aún. Toca Actualizar cuando tengas conexión."
+                android:textColor="@color/text_secondary"
+                android:textSize="12.5sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Tarjeta: Credenciales y Servidor SSH -->
+        <LinearLayout
+            android:id="@+id/cardSshCredentials"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="14dp"
@@ -25,7 +134,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
                 android:letterSpacing="0.08"
-                android:text="⚡ SERVIDOR Y ACCESO SSH"
+                android:text="⚡ CREDENCIALES Y SERVIDOR"
                 android:textColor="@color/accent_cyan"
                 android:textSize="11.5sp"
                 android:textStyle="bold" />
@@ -35,12 +144,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                android:text="🔒 Servidor y credenciales protegidos por el creador"
+                android:text="🔒 Servidor protegido por el creador"
                 android:textColor="@color/accent_amber"
                 android:textSize="12sp"
                 android:visibility="gone" />
 
             <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/tilProfileName"
                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -63,6 +173,7 @@
             </com.google.android.material.textfield.TextInputLayout>
 
             <LinearLayout
+                android:id="@+id/rowHostPort"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
@@ -169,14 +280,16 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/tvHwidTip"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
-                android:text="Tip: puedes pegar host:puerto@usuario:clave o dejar vacío para conectar con HWID."
+                android:layout_marginBottom="8dp"
+                android:text="Si dejas Usuario y Clave vacíos, se conectará automáticamente usando tu HWID."
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
 
             <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/tilPrivateKey"
                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -202,8 +315,9 @@
             </com.google.android.material.textfield.TextInputLayout>
         </LinearLayout>
 
-        <!-- Tarjeta Futurista 2: Modo SSL / SNI y Proxy -->
+        <!-- Tarjeta: Modo SSL / SNI y Proxy -->
         <LinearLayout
+            android:id="@+id/cardSslProxy"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="20dp"
