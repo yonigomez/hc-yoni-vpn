@@ -6,234 +6,254 @@
     android:layout_height="match_parent"
     android:background="@color/bg_primary">
 
-    <LinearLayout
-        android:id="@+id/rootContainer"
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@color/bg_primary"
-        android:orientation="vertical">
+        android:layout_height="match_parent">
+
+        <!-- Fondo animado HD 4K (Galaxia, Navidad, Cyber Neón o tema del Panel) -->
+        <com.hcyoni.vpn.ui.CyberBackgroundView
+            android:id="@+id/mainCyberBg"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
 
         <LinearLayout
+            android:id="@+id/rootContainer"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_cyber_header"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingTop="10dp"
-            android:paddingBottom="8dp">
-
-            <ImageButton
-                android:id="@+id/btnOpenDrawer"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:layout_marginEnd="6dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Abrir menú"
-                android:padding="9dp"
-                android:src="@drawable/ic_menu" />
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.06"
-                    android:text="@string/app_name"
-                    android:textColor="@color/text_primary"
-                    android:textSize="22sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.03"
-                    android:text="TÚNEL SSH • PAYLOAD • JUEGOS 7300"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <ImageButton
-                android:id="@+id/btnImportConfig"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Importar archivo .yoni"
-                android:padding="8dp"
-                android:src="@drawable/ic_download_file" />
-
-            <ImageButton
-                android:id="@+id/btnExportConfig"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Guardar archivo encriptado"
-                android:padding="8dp"
-                android:src="@drawable/ic_upload_file" />
-
-            <ImageButton
-                android:id="@+id/btnClearConfig"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Borrar configuración"
-                android:padding="8dp"
-                android:src="@drawable/ic_delete" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="14dp"
-            android:layout_marginTop="4dp"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_cyber_surface"
-            android:elevation="6dp"
-            android:orientation="vertical"
-            android:padding="15dp">
+            android:layout_height="match_parent"
+            android:background="@android:color/transparent"
+            android:orientation="vertical">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="8dp">
+
+                <ImageButton
+                    android:id="@+id/btnOpenDrawer"
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Abrir menú"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_menu" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.06"
+                        android:text="@string/app_name"
+                        android:textColor="@color/text_primary"
+                        android:textSize="22sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.03"
+                        android:text="TÚNEL SSH • PAYLOAD • JUEGOS 7300"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnImportConfig"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Importar archivo .yoni"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_download_file" />
+
+                <ImageButton
+                    android:id="@+id/btnExportConfig"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Guardar archivo encriptado"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_upload_file" />
+
+                <ImageButton
+                    android:id="@+id/btnClearConfig"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Borrar configuración"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_delete" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="14dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="10dp"
+                android:background="@drawable/bg_cyber_surface"
+                android:elevation="6dp"
+                android:orientation="vertical"
+                android:padding="15dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/badgeStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_status_badge"
+                        android:paddingHorizontal="12dp"
+                        android:paddingVertical="4dp"
+                        android:text="@string/status_disconnected"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvLockedBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="🔒 PROTEGIDO"
+                        android:textColor="@color/accent_amber"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/tvDuration"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:text="⏱ 0h 00m 00s"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
-                    android:id="@+id/badgeStatus"
-                    android:layout_width="wrap_content"
+                    android:id="@+id/tvConnectionSubtitle"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_status_badge"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="4dp"
-                    android:text="@string/status_disconnected"
+                    android:layout_marginTop="7dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text="Listo para conectar"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
+                    android:textSize="12.5sp" />
 
                 <TextView
-                    android:id="@+id/tvLockedBadge"
+                    android:id="@+id/tvExpiryBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:text="🔒 PROTEGIDO"
+                    android:layout_marginTop="4dp"
                     android:textColor="@color/accent_amber"
-                    android:textSize="11sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold"
                     android:visibility="gone" />
 
-                <View
-                    android:layout_width="0dp"
-                    android:layout_height="1dp"
-                    android:layout_weight="1" />
-
-                <TextView
-                    android:id="@+id/tvDuration"
-                    android:layout_width="wrap_content"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="⏱ 0h 00m 00s"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                    android:layout_marginTop="9dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvDownSpeed"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="0.95"
+                        android:ellipsize="end"
+                        android:fontFamily="monospace"
+                        android:maxLines="1"
+                        android:text="↓ 0 B/s"
+                        android:textColor="@color/accent_green"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvUpSpeed"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="0.95"
+                        android:ellipsize="end"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:text="↑ 0 B/s"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvTotalTraffic"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1.15"
+                        android:ellipsize="end"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:maxLines="1"
+                        android:text="Total: 0 B"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnConnectToggle"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="12dp"
+                    android:elevation="6dp"
+                    android:letterSpacing="0.06"
+                    android:text="@string/btn_connect"
+                    android:textColor="@color/bg_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    app:backgroundTint="@color/accent_cyan"
+                    app:cornerRadius="16dp" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/tvConnectionSubtitle"
+            <com.google.android.material.tabs.TabLayout
+                android:id="@+id/tabLayout"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="7dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Listo para conectar"
-                android:textColor="@color/text_secondary"
-                android:textSize="12.5sp" />
+                android:layout_height="44dp"
+                android:background="#B30B1221"
+                app:tabGravity="fill"
+                app:tabIndicatorColor="@color/accent_cyan"
+                app:tabIndicatorHeight="3dp"
+                app:tabMode="fixed"
+                app:tabSelectedTextColor="@color/accent_cyan"
+                app:tabTextColor="@color/text_secondary" />
 
-            <LinearLayout
+            <androidx.viewpager2.widget.ViewPager2
+                android:id="@+id/viewPager"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="9dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tvDownSpeed"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="0.95"
-                    android:ellipsize="end"
-                    android:fontFamily="monospace"
-                    android:maxLines="1"
-                    android:text="↓ 0 B/s"
-                    android:textColor="@color/accent_green"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvUpSpeed"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="0.95"
-                    android:ellipsize="end"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:text="↑ 0 B/s"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvTotalTraffic"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1.15"
-                    android:ellipsize="end"
-                    android:fontFamily="monospace"
-                    android:gravity="end"
-                    android:maxLines="1"
-                    android:text="Total: 0 B"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp" />
-            </LinearLayout>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnConnectToggle"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="12dp"
-                android:elevation="6dp"
-                android:letterSpacing="0.06"
-                android:text="@string/btn_connect"
-                android:textColor="@color/bg_primary"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent_cyan"
-                app:cornerRadius="16dp" />
+                android:layout_height="0dp"
+                android:layout_weight="1" />
         </LinearLayout>
-
-        <com.google.android.material.tabs.TabLayout
-            android:id="@+id/tabLayout"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:background="@color/bg_surface"
-            app:tabGravity="fill"
-            app:tabIndicatorColor="@color/accent_cyan"
-            app:tabIndicatorHeight="3dp"
-            app:tabMode="fixed"
-            app:tabSelectedTextColor="@color/accent_cyan"
-            app:tabTextColor="@color/text_secondary" />
-
-        <androidx.viewpager2.widget.ViewPager2
-            android:id="@+id/viewPager"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- MENÚ LATERAL -->
     <ScrollView
@@ -343,6 +363,51 @@
             </LinearLayout>
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerStore"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="start|center_vertical"
+                android:text="Tienda / Comprar Acceso"
+                android:textColor="#FFD700"
+                app:icon="@drawable/ic_store"
+                app:iconGravity="start"
+                app:iconPadding="12dp"
+                app:iconTint="#FFD700"
+                app:strokeColor="@color/stroke_subtle" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerThemes"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="start|center_vertical"
+                android:text="Temas HD 4K (Galaxia, Navidad...)"
+                android:textColor="#C084FC"
+                app:icon="@drawable/ic_palette"
+                app:iconGravity="start"
+                app:iconPadding="12dp"
+                app:iconTint="#C084FC"
+                app:strokeColor="@color/stroke_subtle" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerNotices"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="start|center_vertical"
+                android:text="Avisos del Panel"
+                android:textColor="@color/accent_cyan"
+                app:icon="@drawable/ic_bell"
+                app:iconGravity="start"
+                app:iconPadding="12dp"
+                app:iconTint="@color/accent_cyan"
+                app:strokeColor="@color/stroke_subtle" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDrawerGamingMode"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="match_parent"
@@ -379,7 +444,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
                 android:gravity="start|center_vertical"
-                android:text="Ajustes (7300, DNS, Inicio, Batería)"
+                android:text="Ajustes (7300, DNS, Panel, Batería)"
                 android:textColor="@color/text_primary"
                 app:icon="@drawable/ic_settings"
                 app:iconGravity="start"
