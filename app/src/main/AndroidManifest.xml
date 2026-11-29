@@ -48,7 +48,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Abrir archivos .yoni desde Gestores de archivos o Telegram -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -63,7 +62,6 @@
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.yoni" />
             </intent-filter>
 
-            <!-- Abrir archivos enviados por WhatsApp -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -88,7 +86,9 @@
             android:name=".vpn.HcYoniVpnService"
             android:exported="true"
             android:foregroundServiceType="specialUse"
-            android:permission="android.permission.BIND_VPN_SERVICE">
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:process=":vpn"
+            android:stopWithTask="false">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
@@ -100,7 +100,8 @@
         <receiver
             android:name=".vpn.BootReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="true"
+            android:process=":vpn">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
