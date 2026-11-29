@@ -201,7 +201,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:hint="Crédito en el menú (ej: by: Yoni Gómez)"
+            android:hint="Firma en el menú (ej: by: Yoni Gómez)"
             app:boxBackgroundColor="@color/bg_input">
 
             <com.google.android.material.textfield.TextInputEditText
@@ -226,7 +226,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="6dp"
-            android:hint="Texto o código HTML del banner (se recuerda automáticamente)"
+            android:hint="Texto o código HTML sin límite de letras"
             android:visibility="gone"
             app:boxBackgroundColor="@color/bg_input">
 
@@ -236,8 +236,9 @@
                 android:layout_height="wrap_content"
                 android:gravity="top|start"
                 android:inputType="textMultiLine"
-                android:maxLines="6"
-                android:minLines="2"
+                android:maxLines="12"
+                android:minLines="3"
+                android:scrollbars="vertical"
                 android:textColor="@color/text_primary" />
         </com.google.android.material.textfield.TextInputLayout>
 
