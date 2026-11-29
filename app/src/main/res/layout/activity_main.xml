@@ -343,6 +343,21 @@
             </LinearLayout>
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerGamingMode"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="start|center_vertical"
+                android:text="Modo Gaming (Apagado)"
+                android:textColor="@color/accent_green"
+                app:icon="@drawable/ic_gamepad"
+                app:iconGravity="start"
+                app:iconPadding="12dp"
+                app:iconTint="@color/accent_green"
+                app:strokeColor="@color/stroke_subtle" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDrawerWifiShare"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="match_parent"
