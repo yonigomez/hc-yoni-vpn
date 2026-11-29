@@ -189,11 +189,28 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:layout_marginBottom="4dp"
-            android:text="BANNERS EN PANTALLA"
+            android:layout_marginBottom="6dp"
+            android:text="BANNERS Y FIRMA EN MENÚ"
             android:textColor="@color/accent_cyan"
             android:textSize="11sp"
             android:textStyle="bold" />
+
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/tilSaveCreatorTag"
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:hint="Crédito en el menú (ej: by: Yoni Gómez)"
+            app:boxBackgroundColor="@color/bg_input">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etSaveCreatorTag"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="text"
+                android:textColor="@color/accent_cyan" />
+        </com.google.android.material.textfield.TextInputLayout>
 
         <CheckBox
             android:id="@+id/cbShowNote"
