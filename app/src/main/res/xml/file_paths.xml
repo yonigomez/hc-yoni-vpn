@@ -3,6 +3,9 @@
     <files-path
         name="shared_yoni"
         path="shared_yoni/" />
+    <files-path
+        name="apk_updates"
+        path="updates/" />
     <external-path
         name="external_downloads"
         path="Download/HC YONI/" />
