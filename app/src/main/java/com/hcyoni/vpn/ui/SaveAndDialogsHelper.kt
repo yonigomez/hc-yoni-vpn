@@ -175,7 +175,11 @@ object SaveAndDialogsHelper {
             .replace(Regex("[^a-zA-Z0-9_-]"), "_")
         dlg.etSaveFilename.setText(defaultName)
 
-        // Recordar automáticamente el último banner utilizado
+        val rememberedCreator = baseConfig.creatorTag
+            .ifBlank { ConfigStore.loadLastCreatorTag(activity) }
+            .ifBlank { "by: Yoni Gómez" }
+        dlg.etSaveCreatorTag.setText(rememberedCreator)
+
         val rememberedNote = baseConfig.configNote.ifBlank { ConfigStore.loadLastCreatorBanner(activity) }
         if (rememberedNote.isNotBlank()) {
             dlg.cbShowNote.isChecked = true
@@ -266,13 +270,14 @@ object SaveAndDialogsHelper {
                     ""
                 }
 
+                val creatorTag = dlg.etSaveCreatorTag.text?.toString()?.trim().orEmpty()
+                ConfigStore.saveLastCreatorTag(activity, creatorTag)
+
                 val note = if (dlg.cbShowNote.isChecked) {
                     dlg.etSaveNote.text?.toString()?.trim().orEmpty()
                 } else {
                     ""
                 }
-
-                // Guardar el banner para que ya aparezca la próxima vez que crees otro archivo
                 if (dlg.cbShowNote.isChecked) {
                     ConfigStore.saveLastCreatorBanner(activity, note)
                 }
@@ -293,6 +298,7 @@ object SaveAndDialogsHelper {
                     lockedHwid = targetHwid,
                     expiryDateMillis = expiry,
                     configNote = note,
+                    creatorTag = creatorTag,
                     hideServerBanner = dlg.cbHideServerBanner.isChecked
                 )
                 onReadyToExport(cleanName, secured, filePass)
@@ -615,6 +621,7 @@ object SaveAndDialogsHelper {
             Funciones principales:
             • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
             • Los archivos .yoni recibidos por WhatsApp se abren directamente con HC YONI.
+            • Conexión persistente en proceso separado (:vpn) aunque cierres la ventana.
             • Juegos UDPGW activo por defecto en puerto 7300.
             • Pasar Wi-Fi integrado en puerto 8080 (sin Root).
         """.trimIndent()
