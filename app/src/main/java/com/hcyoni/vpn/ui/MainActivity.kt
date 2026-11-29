@@ -1,10 +1,12 @@
 package com.hcyoni.vpn.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.Uri
@@ -79,9 +81,14 @@ class MainActivity : AppCompatActivity() {
     private var pagerAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
     private var showingBannerTab = false
 
-    private var pendingExportName: String = "hc-yoni.yoni"
     private var pendingExportConfig: VpnConfig? = null
     private var pendingExportPassword: String = ""
+
+    private val ipcReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            VpnStateBus.syncFromDisk(this@MainActivity, onlyLogs = false)
+        }
+    }
 
     private val vpnPermLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -129,6 +136,9 @@ class MainActivity : AppCompatActivity() {
         logsBinding = PageLogsBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        VpnStateBus.attachUiContext(this)
+        VpnStateBus.syncFromDisk(this, onlyLogs = false)
+
         myHwid = SecurityAndDeviceHelper.getDeviceHwid(this)
         SaveAndDialogsHelper.configureBannerWebView(bannerBinding.webBannerPage, this)
         binding.ivDrawerLogo.clipToOutline = true
@@ -145,6 +155,25 @@ class MainActivity : AppCompatActivity() {
         applyConfigToUi(ConfigStore.loadConfig(this))
         subscribeVpnFlows()
         handleIncomingIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        VpnStateBus.syncFromDisk(this, onlyLogs = false)
+        ContextCompat.registerReceiver(
+            this,
+            ipcReceiver,
+            IntentFilter(VpnStateBus.ACTION_IPC_UPDATE),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+    }
+
+    override fun onStop() {
+        try {
+            unregisterReceiver(ipcReceiver)
+        } catch (_: Exception) {
+        }
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -191,6 +220,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        VpnStateBus.syncFromDisk(this, onlyLogs = false)
         val st = VpnStateBus.state.value
         val isVpnOn = st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
         if (isVpnOn) {
@@ -489,7 +519,6 @@ class MainActivity : AppCompatActivity() {
         val current = collectConfigFromUi()
         ConfigStore.saveConfig(this, current)
         SaveAndDialogsHelper.showEncryptedSaveDialog(this, current, myHwid) { filename, secured, pass ->
-            pendingExportName = filename
             pendingExportConfig = secured
             pendingExportPassword = pass
             try {
@@ -573,6 +602,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyConfigToUi(config: VpnConfig) {
         activeConfig = config
+        binding.tvDrawerCreator.text = config.creatorTag.ifBlank { "by: Yoni Gómez" }
         binding.tvLockedBadge.visibility = if (config.hasAnyLock()) View.VISIBLE else View.GONE
         connBinding.tvLockNoticeSsh.visibility =
             if (config.lockServerAndProxy || config.lockCredentials || config.forceHwidAuth) View.VISIBLE else View.GONE
