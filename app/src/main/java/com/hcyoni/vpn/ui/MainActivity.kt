@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -59,6 +60,7 @@ import com.hcyoni.vpn.model.LogEntry
 import com.hcyoni.vpn.model.LogLevel
 import com.hcyoni.vpn.model.PanelServerItem
 import com.hcyoni.vpn.model.PanelSyncResponse
+import com.hcyoni.vpn.model.PanelTheme
 import com.hcyoni.vpn.model.TrafficStats
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.model.VpnState
@@ -94,13 +96,16 @@ class MainActivity : AppCompatActivity() {
     private var myHwid: String = ""
     private var lastBannerContent = ""
 
+    private var activePrimaryColor: Int = Color.CYAN
+    private var activeSecondaryColor: Int = Color.GREEN
+
     private var tabPages: List<TabPageItem> = emptyList()
     private var pagerAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
     private var showingBannerTab = false
     private var tabOrderTvMode = false
     private var syncedDuringCurrentVpn = false
-    private var lastPanelSyncMs = 0L
-    private var promptedAutoOptimizerThisSession = false
+    private var userDisconnectedManually = false
+    private var isSyncInProgress = false
     private var tvFocusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
 
     private var pendingExportConfig: VpnConfig? = null
@@ -186,10 +191,25 @@ class MainActivity : AppCompatActivity() {
 
         val tvAutoOn = ConfigStore.isTvModeEnabled(this)
         var initialConfig = reconcileConfigWithTunnel(ConfigStore.loadConfig(this))
-        if (tvAutoOn && !initialConfig.usePanelMode && !initialConfig.hasAnyLock() && initialConfig.sshHost.isBlank()) {
-            initialConfig = initialConfig.copy(usePanelMode = true)
-            ConfigStore.saveConfig(this, initialConfig)
+        if (tvAutoOn && !initialConfig.hasAnyLock()) {
+            var changedTv = false
+            if (!initialConfig.usePanelMode && initialConfig.sshHost.isBlank()) {
+                initialConfig = initialConfig.copy(usePanelMode = true, autoStartOnBoot = true)
+                changedTv = true
+            } else if (!initialConfig.autoStartOnBoot) {
+                initialConfig = initialConfig.copy(autoStartOnBoot = true)
+                changedTv = true
+            }
+            if (initialConfig.usePanelMode &&
+                initialConfig.selectedPanelServerId.isBlank() &&
+                panelData.servers.isNotEmpty()
+            ) {
+                initialConfig = buildConfigFromPanelServer(panelData.servers.first(), initialConfig)
+                changedTv = true
+            }
+            if (changedTv) ConfigStore.saveConfig(this, initialConfig)
         }
+
         applyConfigToUi(initialConfig)
         applyTvModeUi(focusDefaultOnEnable = tvAutoOn)
 
@@ -201,7 +221,11 @@ class MainActivity : AppCompatActivity() {
             PanelUiHelper.showUnreadNoticesIfAny(this, panelData.notices)
         }
 
-        refreshPanelDataFromNetwork(silent = true)
+        if (tvAutoOn) {
+            triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = false)
+        }
+
+        refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
     }
 
     override fun onStart() {
@@ -209,6 +233,7 @@ class MainActivity : AppCompatActivity() {
         VpnStateBus.setUiVisible(this, true)
         VpnStateBus.syncFromDisk(this, onlyLogs = false)
         binding.mainCyberBg.setAnimationRunning(true)
+        binding.drawerCyberBg.setAnimationRunning(binding.drawerLayout.isDrawerOpen(GravityCompat.START))
         ContextCompat.registerReceiver(
             this,
             ipcReceiver,
@@ -221,15 +246,13 @@ class MainActivity : AppCompatActivity() {
             applyConfigToUi(reconciled)
         }
 
-        val now = System.currentTimeMillis()
-        if (now - lastPanelSyncMs >= 45_000L) {
-            refreshPanelDataFromNetwork(silent = true)
-        }
+        refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
     }
 
     override fun onStop() {
         VpnStateBus.setUiVisible(this, false)
         binding.mainCyberBg.setAnimationRunning(false)
+        binding.drawerCyberBg.setAnimationRunning(false)
         try {
             unregisterReceiver(ipcReceiver)
         } catch (_: Exception) {
@@ -247,17 +270,6 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateDeviceOptimizerButtonLabel()
         applyTvModeUi(focusDefaultOnEnable = false)
-
-        val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
-        if (profile.isBackgroundRestricted && !promptedAutoOptimizerThisSession && !hasMandatoryUpdate()) {
-            promptedAutoOptimizerThisSession = true
-            SaveAndDialogsHelper.showAutoOptimizationSuggestionDialog(
-                this,
-                "El sistema marcó a HC YONI como restringida en segundo plano y puede cortarse."
-            ) {
-                SaveAndDialogsHelper.showBatteryProtectionDialog(this)
-            }
-        }
     }
 
     override fun onDestroy() {
@@ -281,13 +293,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun initTvNavigationHooks() {
         binding.drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
+                if (slideOffset > 0.02f) {
+                    binding.drawerCyberBg.setAnimationRunning(true)
+                }
+            }
+
             override fun onDrawerOpened(drawerView: View) {
+                binding.drawerCyberBg.setAnimationRunning(true)
                 if (ConfigStore.isTvModeEnabled(this@MainActivity)) {
                     binding.btnDrawerStore.post { binding.btnDrawerStore.requestFocus() }
                 }
             }
 
             override fun onDrawerClosed(drawerView: View) {
+                binding.drawerCyberBg.setAnimationRunning(false)
                 if (ConfigStore.isTvModeEnabled(this@MainActivity)) {
                     binding.btnConnectToggle.post { binding.btnConnectToggle.requestFocus() }
                 }
@@ -307,12 +327,29 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded: Boolean) {
+        if (!ConfigStore.isTvModeEnabled(this)) return
+        if (userDisconnectedManually || isVpnActiveNow() || hasMandatoryUpdate()) return
+
+        var cfg = collectConfigFromUi()
+        if (cfg.usePanelMode && cfg.selectedPanelServerId.isBlank() && panelData.servers.isNotEmpty()) {
+            cfg = buildConfigFromPanelServer(panelData.servers.first(), cfg)
+            ConfigStore.saveConfig(this, cfg)
+            applyConfigToUi(cfg)
+        }
+
+        if (cfg.sshHost.isBlank()) return
+        if (VpnService.prepare(this) == null || askVpnPermissionIfNeeded) {
+            startConnectionFlow()
+        }
+    }
+
     private fun applyTvModeUi(focusDefaultOnEnable: Boolean = false) {
         val tvOn = ConfigStore.isTvModeEnabled(this)
         binding.btnDrawerTvMode.text = if (tvOn) {
-            "📺 Modo TV (Control Remoto): Activado"
+            "Modo TV (Control Remoto): Activado"
         } else {
-            "📺 Modo TV (Control Remoto): Apagado"
+            "Modo TV (Control Remoto): Apagado"
         }
         binding.tvModeGuideBar.visibility = if (tvOn) View.VISIBLE else View.GONE
 
@@ -333,7 +370,7 @@ class MainActivity : AppCompatActivity() {
                     context = this,
                     isEnabledProvider = { ConfigStore.isTvModeEnabled(this) }
                 ) { _, label ->
-                    binding.tvModeFocusedLabel.text = "📍 Marcado: $label"
+                    binding.tvModeFocusedLabel.text = "Marcado: $label"
                 }
             }
             if (focusDefaultOnEnable) {
@@ -366,40 +403,93 @@ class MainActivity : AppCompatActivity() {
         val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
         val shortLabel = BatteryAndSystemHelper.getShortBrandLabel(this)
         binding.btnDrawerBattery.text = if (!profile.needsAttention) {
-            "✅ Optimizado ($shortLabel)"
+            "Optimizado ($shortLabel)"
         } else {
-            "⚠️ Optimizar para $shortLabel"
-        }
-    }
-
-    private fun maybeSuggestOptimizationOnInstability(state: VpnState, message: String) {
-        if (promptedAutoOptimizerThisSession || hasMandatoryUpdate()) return
-        if (state != VpnState.ERROR && state != VpnState.RECONNECTING) return
-
-        val isAccountOrConfigIssue = message.contains("vencid", ignoreCase = true) ||
-            message.contains("HWID", ignoreCase = true) ||
-            message.contains("Configura", ignoreCase = true) ||
-            message.contains("Usuario", ignoreCase = true) ||
-            message.contains("contraseña", ignoreCase = true) ||
-            message.contains("Root", ignoreCase = true) ||
-            message.contains("Datos Móviles", ignoreCase = true)
-        if (isAccountOrConfigIssue) return
-
-        val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
-        if (!profile.needsAttention) return
-
-        promptedAutoOptimizerThisSession = true
-        SaveAndDialogsHelper.showAutoOptimizationSuggestionDialog(
-            this,
-            "Si notas cortes, lentitud o problemas al mantener la conexión, optimiza los permisos de batería para tu equipo."
-        ) {
-            SaveAndDialogsHelper.showBatteryProtectionDialog(this)
+            "Optimizar ($shortLabel)"
         }
     }
 
     private fun applySavedTheme() {
         val chosen = PanelRepository.resolveTheme(panelData, ConfigStore.loadActiveThemeId(this))
         binding.mainCyberBg.applyTheme(chosen)
+        binding.drawerCyberBg.applyTheme(chosen)
+        applyThemeChromeAccents(chosen)
+    }
+
+    private fun applyThemeChromeAccents(theme: PanelTheme) {
+        val density = resources.displayMetrics.density
+        val defaultCyan = ContextCompat.getColor(this, R.color.accent_cyan)
+        val defaultGreen = ContextCompat.getColor(this, R.color.accent_green)
+        val txtSec = ContextCompat.getColor(this, R.color.text_secondary)
+
+        val primary = safeColor(theme.accentPrimary, defaultCyan)
+        val secondary = safeColor(theme.accentSecondary, defaultGreen)
+        activePrimaryColor = primary
+        activeSecondaryColor = secondary
+
+        binding.tvAppSubtitle.setTextColor(primary)
+        binding.tabLayout.setSelectedTabIndicatorColor(primary)
+        binding.tabLayout.setTabTextColors(txtSec, primary)
+
+        binding.cardMainStatus.background = GradientDrawable().apply {
+            cornerRadius = 22f * density
+            setColor(Color.argb(188, 10, 18, 36))
+            setStroke((1.2f * density).toInt(), withAlpha(primary, 115))
+        }
+
+        binding.drawerLogoFrame.background = GradientDrawable().apply {
+            cornerRadius = 22f * density
+            setColor(Color.parseColor("#020612"))
+            setStroke((1.8f * density).toInt(), primary)
+        }
+
+        binding.tvDrawerCreator.setTextColor(primary)
+        binding.tvDrawerHwid.setTextColor(secondary)
+        binding.btnDrawerCopyHwid.setTextColor(primary)
+        binding.btnDrawerCopyHwid.iconTint = ColorStateList.valueOf(primary)
+        binding.btnDrawerCopyHwid.strokeColor = ColorStateList.valueOf(withAlpha(primary, 90))
+
+        val subtleStroke = ColorStateList.valueOf(withAlpha(primary, 75))
+        listOf(
+            binding.btnDrawerStore,
+            binding.btnDrawerThemes,
+            binding.btnDrawerNotices,
+            binding.btnDrawerTvMode,
+            binding.btnDrawerGamingMode,
+            binding.btnDrawerWifiShare,
+            binding.btnDrawerSettings,
+            binding.btnDrawerExcludedApps,
+            binding.btnDrawerSaveEncrypted,
+            binding.btnDrawerImport,
+            binding.btnDrawerBattery,
+            binding.btnDrawerUsageNotice
+        ).forEach { btn ->
+            btn.strokeColor = subtleStroke
+        }
+
+        connBinding.ivSectionServersIcon.imageTintList = ColorStateList.valueOf(primary)
+        connBinding.tvSectionServersTitle.setTextColor(primary)
+        connBinding.ivSectionSshIcon.imageTintList = ColorStateList.valueOf(primary)
+        connBinding.tvSectionSshTitle.setTextColor(primary)
+        connBinding.ivSectionSslIcon.imageTintList = ColorStateList.valueOf(primary)
+        connBinding.tvSectionSslTitle.setTextColor(primary)
+
+        drawState(VpnStateBus.state.value, VpnStateBus.statusMessage.value)
+    }
+
+    private fun safeColor(raw: String, fallback: Int): Int {
+        val t = raw.trim()
+        if (t.isEmpty()) return fallback
+        val hex = if (t.startsWith("#")) t else "#$t"
+        return try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
     }
 
     private fun reconcileConfigWithTunnel(base: VpnConfig): VpnConfig {
@@ -435,28 +525,51 @@ class MainActivity : AppCompatActivity() {
             usePanelMode = true,
             selectedPanelServerId = item.id,
             useHwidWhenEmpty = true,
+            autoStartOnBoot = base.autoStartOnBoot || ConfigStore.isTvModeEnabled(this),
             creatorTag = effectiveCreator
         )
     }
 
-    private fun refreshPanelDataFromNetwork(silent: Boolean) {
-        lifecycleScope.launch {
-            if (!silent) showMsg("Actualizando servidores...")
-            lastPanelSyncMs = System.currentTimeMillis()
-            val fresh = withContext(Dispatchers.IO) {
-                PanelRepository.syncFromPanel(this@MainActivity)
-            }
-            if (fresh != null) {
-                panelData = fresh
-                PanelRepository.applyPanelDefaultThemeIfNew(this@MainActivity, fresh)
-                applySavedTheme()
-                PanelNotificationHelper.dispatchSystemNoticesIfNeeded(this@MainActivity, fresh.notices)
+    private fun refreshPanelDataFromNetwork(silent: Boolean, forceUiRefresh: Boolean) {
+        if (isSyncInProgress) return
+        isSyncInProgress = true
 
-                val current = if (activeConfig.usePanelMode) activeConfig else collectConfigFromUi()
-                if (current.usePanelMode) {
-                    val matched = fresh.servers.firstOrNull { it.id == current.selectedPanelServerId }
-                    if (matched != null) {
-                        val updatedCfg = buildConfigFromPanelServer(matched, current)
+        lifecycleScope.launch {
+            try {
+                if (!silent) showMsg("Actualizando servidores...")
+                val sync = withContext(Dispatchers.IO) {
+                    PanelRepository.syncFromPanelLive(this@MainActivity)
+                }
+
+                if (sync == null) {
+                    if (!silent) {
+                        showMsg("No se pudo actualizar en este momento. Verifica tu conexión.")
+                    }
+                    return@launch
+                }
+
+                val fresh = sync.response
+                val anythingChanged = sync.changed || forceUiRefresh || panelData.servers.size != fresh.servers.size
+                panelData = fresh
+
+                if (anythingChanged) {
+                    PanelRepository.applyPanelDefaultThemeIfNew(this@MainActivity, fresh)
+                    applySavedTheme()
+                    PanelNotificationHelper.dispatchSystemNoticesIfNeeded(this@MainActivity, fresh.notices)
+
+                    val current = if (activeConfig.usePanelMode) activeConfig else collectConfigFromUi()
+                    if (current.usePanelMode) {
+                        var updatedCfg = current
+                        val matched = fresh.servers.firstOrNull { it.id == current.selectedPanelServerId }
+                        if (matched != null) {
+                            updatedCfg = buildConfigFromPanelServer(matched, current)
+                        } else if (ConfigStore.isTvModeEnabled(this@MainActivity) &&
+                            current.selectedPanelServerId.isBlank() &&
+                            fresh.servers.isNotEmpty()
+                        ) {
+                            updatedCfg = buildConfigFromPanelServer(fresh.servers.first(), current)
+                        }
+
                         val tunnelChanged = needsTunnelRestart(current, updatedCfg)
                         if (updatedCfg != current) {
                             ConfigStore.saveConfig(this@MainActivity, updatedCfg)
@@ -468,26 +581,33 @@ class MainActivity : AppCompatActivity() {
                             applyConfigToUi(current)
                         }
                     } else {
-                        applyConfigToUi(current)
+                        binding.btnDrawerNotices.text = if (fresh.notices.isNotEmpty()) {
+                            "Avisos del Panel (${fresh.notices.size})"
+                        } else {
+                            "Avisos del Panel"
+                        }
+                        binding.tvDrawerCreator.text = activeConfig.creatorTag
+                            .ifBlank { fresh.creatorTag }
+                            .ifBlank { "by: Yoni Gómez" }
+                    }
+
+                    if (ConfigStore.isTvModeEnabled(this@MainActivity)) {
+                        triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = false)
+                    }
+
+                    PanelUiHelper.checkAndShowUpdateDialog(this@MainActivity, fresh.appUpdate)
+                    if (!hasMandatoryUpdate()) {
+                        PanelUiHelper.showUnreadNoticesIfAny(this@MainActivity, fresh.notices)
                     }
                 } else {
-                    binding.btnDrawerNotices.text = if (fresh.notices.isNotEmpty()) {
-                        "Avisos del Panel (${fresh.notices.size})"
-                    } else {
-                        "Avisos del Panel"
-                    }
-                    binding.tvDrawerCreator.text = activeConfig.creatorTag
-                        .ifBlank { fresh.creatorTag }
-                        .ifBlank { "by: Yoni Gómez" }
+                    PanelNotificationHelper.dispatchSystemNoticesIfNeeded(this@MainActivity, fresh.notices)
                 }
 
-                if (!silent) showMsg("Actualizado (${fresh.servers.size} servidores disponibles)")
-                PanelUiHelper.checkAndShowUpdateDialog(this@MainActivity, fresh.appUpdate)
-                if (!hasMandatoryUpdate()) {
-                    PanelUiHelper.showUnreadNoticesIfAny(this@MainActivity, fresh.notices)
+                if (!silent) {
+                    showMsg("Actualizado (${fresh.servers.size} servidores disponibles)")
                 }
-            } else if (!silent) {
-                showMsg("No se pudo actualizar en este momento. Verifica tu conexión.")
+            } finally {
+                isSyncInProgress = false
             }
         }
     }
@@ -515,7 +635,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleIncomingIntent(incoming: Intent?) {
         if (incoming?.getBooleanExtra(PanelNotificationHelper.EXTRA_OPEN_NOTICES, false) == true) {
             incoming.removeExtra(PanelNotificationHelper.EXTRA_OPEN_NOTICES)
-            PanelUiHelper.showNoticesListDialog(this, "📢 Avisos del Panel", panelData.notices)
+            PanelUiHelper.showNoticesListDialog(this, "Avisos del Panel", panelData.notices)
             return
         }
 
@@ -580,7 +700,7 @@ class MainActivity : AppCompatActivity() {
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        ViewCompat.setOnApplyWindowInsetsListener(binding.drawerPanel) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(binding.drawerScroll) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(bars.left, bars.top, 0, bars.bottom)
             insets
@@ -754,13 +874,13 @@ class MainActivity : AppCompatActivity() {
             val updated = collectConfigFromUi().copy(usePanelMode = true)
             ConfigStore.saveConfig(this, updated)
             applyConfigToUi(updated)
-            refreshPanelDataFromNetwork(silent = true)
+            refreshPanelDataFromNetwork(silent = true, forceUiRefresh = true)
         }
         connBinding.btnModeManual.setOnClickListener {
             if (activeConfig.usePanelMode && activeConfig.selectedPanelServerId.isNotBlank()) {
                 showAlertTvReady(
                     MaterialAlertDialogBuilder(this)
-                        .setTitle("🔒 Host / IP Manual bloqueado")
+                        .setTitle("Host / IP Manual bloqueado")
                         .setMessage(
                             "Estás usando un servidor del Panel. El apartado Host / IP Manual permanece bloqueado hasta que borres la configuración del servidor actual."
                         )
@@ -777,7 +897,7 @@ class MainActivity : AppCompatActivity() {
             applyConfigToUi(updated)
         }
         connBinding.btnRefreshPanelServers.setOnClickListener {
-            refreshPanelDataFromNetwork(silent = false)
+            refreshPanelDataFromNetwork(silent = false, forceUiRefresh = true)
         }
 
         binding.btnDrawerCopyHwid.setOnClickListener {
@@ -794,29 +914,40 @@ class MainActivity : AppCompatActivity() {
                 panelData,
                 ConfigStore.loadActiveThemeId(this)
             ) { chosen ->
-                ConfigStore.saveActiveThemeId(this, chosen.id)
-                binding.mainCyberBg.applyTheme(chosen)
+                ConfigStore.saveActiveThemeId(this, chosen.id, fromUser = true)
+                applySavedTheme()
+                applyConfigToUi(activeConfig)
                 showMsg("Tema aplicado: ${chosen.name}")
             }
         }
         binding.btnDrawerNotices.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
-            PanelUiHelper.showNoticesListDialog(this, "📢 Avisos del Panel", panelData.notices)
+            PanelUiHelper.showNoticesListDialog(this, "Avisos del Panel", panelData.notices)
         }
         binding.btnDrawerTvMode.setOnClickListener {
             val newTvState = !ConfigStore.isTvModeEnabled(this)
             ConfigStore.setTvModeEnabled(this, newTvState)
             binding.drawerLayout.closeDrawer(GravityCompat.START)
-            if (newTvState && !activeConfig.hasAnyLock() && !activeConfig.usePanelMode) {
-                val updated = collectConfigFromUi().copy(usePanelMode = true)
+            if (newTvState) {
+                userDisconnectedManually = false
+                var updated = collectConfigFromUi()
+                if (!updated.hasAnyLock()) {
+                    updated = updated.copy(usePanelMode = true, autoStartOnBoot = true)
+                    if (updated.selectedPanelServerId.isBlank() && panelData.servers.isNotEmpty()) {
+                        updated = buildConfigFromPanelServer(panelData.servers.first(), updated)
+                    }
+                } else {
+                    updated = updated.copy(autoStartOnBoot = true)
+                }
                 ConfigStore.saveConfig(this, updated)
                 applyConfigToUi(updated)
+                applyTvModeUi(focusDefaultOnEnable = true)
+                triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = true)
+                showMsg("Modo TV activado • Conectando automáticamente...")
+            } else {
+                applyTvModeUi(focusDefaultOnEnable = false)
+                showMsg("Modo TV desactivado")
             }
-            applyTvModeUi(focusDefaultOnEnable = newTvState)
-            showMsg(
-                if (newTvState) "Modo TV activado • Servidores del Panel primero"
-                else "Modo TV desactivado"
-            )
         }
         binding.btnDrawerGamingMode.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
@@ -858,9 +989,18 @@ class MainActivity : AppCompatActivity() {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             val current = collectConfigFromUi()
             SaveAndDialogsHelper.showFullSettingsDialog(this, current) { updated ->
-                ConfigStore.saveConfig(this, updated)
-                applyConfigToUi(updated)
-                applyTvModeUi(focusDefaultOnEnable = ConfigStore.isTvModeEnabled(this))
+                var finalCfg = updated
+                val tvOn = ConfigStore.isTvModeEnabled(this)
+                if (tvOn && finalCfg.usePanelMode && finalCfg.selectedPanelServerId.isBlank() && panelData.servers.isNotEmpty()) {
+                    finalCfg = buildConfigFromPanelServer(panelData.servers.first(), finalCfg)
+                }
+                ConfigStore.saveConfig(this, finalCfg)
+                applyConfigToUi(finalCfg)
+                applyTvModeUi(focusDefaultOnEnable = tvOn)
+                if (tvOn) {
+                    userDisconnectedManually = false
+                    triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = true)
+                }
                 showMsg("Ajustes guardados")
             }
         }
@@ -907,8 +1047,10 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnConnectToggle.setOnClickListener {
             if (isVpnActiveNow()) {
+                userDisconnectedManually = true
                 startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
             } else {
+                userDisconnectedManually = false
                 startConnectionFlow()
             }
         }
@@ -932,6 +1074,7 @@ class MainActivity : AppCompatActivity() {
         val current = collectConfigFromUi()
         val updated = buildConfigFromPanelServer(item, current)
         val sameServer = item.id == activeConfig.selectedPanelServerId
+        userDisconnectedManually = false
 
         ConfigStore.saveConfig(this, updated)
         applyConfigToUi(updated)
@@ -1008,6 +1151,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Borrar configuración actual")
                 .setMessage("¿Deseas borrar el servidor, payload y candados actuales para empezar de cero?")
                 .setPositiveButton("Sí, borrar") { _, _ ->
+                    userDisconnectedManually = true
                     if (VpnStateBus.state.value != VpnState.DISCONNECTED) {
                         startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
                     }
@@ -1015,6 +1159,7 @@ class MainActivity : AppCompatActivity() {
                         usePanelMode = activeConfig.usePanelMode || ConfigStore.isTvModeEnabled(this),
                         selectedPanelServerId = "",
                         useHwidWhenEmpty = true,
+                        autoStartOnBoot = ConfigStore.isTvModeEnabled(this),
                         creatorTag = panelData.creatorTag
                     )
                     ConfigStore.saveConfig(this, blank)
@@ -1080,14 +1225,14 @@ class MainActivity : AppCompatActivity() {
             val diff = config.expiryDateMillis - System.currentTimeMillis()
             val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
             if (diff <= 0L) {
-                binding.tvExpiryBadge.text = "⏰ Vencido (${fmt.format(Date(config.expiryDateMillis))}) • ¡Es hora de renovar!"
+                binding.tvExpiryBadge.text = "Vencido (${fmt.format(Date(config.expiryDateMillis))}) • Es hora de renovar"
                 binding.tvExpiryBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
             } else {
                 val days = diff / 86_400_000L
                 val hrs = (diff % 86_400_000L) / 3_600_000L
-                binding.tvExpiryBadge.text = "⏳ Vence en ${days}d ${hrs}h (${fmt.format(Date(config.expiryDateMillis))})"
+                binding.tvExpiryBadge.text = "Vence en ${days}d ${hrs}h (${fmt.format(Date(config.expiryDateMillis))})"
                 binding.tvExpiryBadge.setTextColor(
-                    ContextCompat.getColor(this, if (days <= 2L) R.color.accent_amber else R.color.accent_green)
+                    ContextCompat.getColor(this, if (days <= 2L) R.color.accent_amber else activeSecondaryColor)
                 )
             }
             binding.tvExpiryBadge.visibility = View.VISIBLE
@@ -1095,10 +1240,10 @@ class MainActivity : AppCompatActivity() {
             binding.tvExpiryBadge.visibility = View.GONE
         }
 
-        val cyan = ContextCompat.getColor(this, R.color.accent_cyan)
         val dark = ContextCompat.getColor(this, R.color.bg_primary)
         val txtPrim = ContextCompat.getColor(this, R.color.text_primary)
-        val strokeTint = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stroke_subtle))
+        val amber = ContextCompat.getColor(this, R.color.accent_amber)
+        val strokeTint = ColorStateList.valueOf(withAlpha(activePrimaryColor, 100))
         val strokePx = (1.2f * resources.displayMetrics.density).toInt()
 
         connBinding.btnModePanel.strokeColor = strokeTint
@@ -1109,12 +1254,16 @@ class MainActivity : AppCompatActivity() {
         val manualBlockedByPanel = config.usePanelMode && config.selectedPanelServerId.isNotBlank()
 
         if (config.usePanelMode) {
-            connBinding.btnModePanel.backgroundTintList = ColorStateList.valueOf(cyan)
+            connBinding.btnModePanel.backgroundTintList = ColorStateList.valueOf(activePrimaryColor)
             connBinding.btnModePanel.setTextColor(dark)
+            connBinding.btnModePanel.iconTint = ColorStateList.valueOf(dark)
+
             connBinding.btnModeManual.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-            connBinding.btnModeManual.setTextColor(txtPrim)
-            connBinding.btnModeManual.text = if (manualBlockedByPanel) "🔒 Host / IP Manual" else "✏️ Host / IP Manual"
-            connBinding.btnModeManual.alpha = if (manualBlockedByPanel) 0.55f else 1.0f
+            connBinding.btnModeManual.setTextColor(if (manualBlockedByPanel) amber else txtPrim)
+            connBinding.btnModeManual.text = "Host / IP Manual"
+            connBinding.btnModeManual.setIconResource(if (manualBlockedByPanel) R.drawable.ic_lock else R.drawable.ic_edit)
+            connBinding.btnModeManual.iconTint = ColorStateList.valueOf(if (manualBlockedByPanel) amber else txtPrim)
+            connBinding.btnModeManual.alpha = if (manualBlockedByPanel) 0.72f else 1.0f
 
             connBinding.cardPanelServers.visibility = View.VISIBLE
             connBinding.tilProfileName.visibility = View.GONE
@@ -1132,7 +1281,7 @@ class MainActivity : AppCompatActivity() {
                 connBinding.tvPanelServersEmpty.visibility = View.GONE
                 val matched = servers.firstOrNull { it.id == config.selectedPanelServerId }
                 connBinding.tvSelectedPanelServer.text = if (matched != null) {
-                    "Activo: ${matched.icon} ${matched.name}"
+                    "Activo: ${matched.name}"
                 } else {
                     "Toca un servidor de la lista para conectarte"
                 }
@@ -1148,12 +1297,16 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         } else {
-            connBinding.btnModeManual.backgroundTintList = ColorStateList.valueOf(cyan)
+            connBinding.btnModeManual.backgroundTintList = ColorStateList.valueOf(activePrimaryColor)
             connBinding.btnModeManual.setTextColor(dark)
-            connBinding.btnModeManual.text = "✏️ Host / IP Manual"
+            connBinding.btnModeManual.text = "Host / IP Manual"
+            connBinding.btnModeManual.setIconResource(R.drawable.ic_edit)
+            connBinding.btnModeManual.iconTint = ColorStateList.valueOf(dark)
             connBinding.btnModeManual.alpha = 1.0f
+
             connBinding.btnModePanel.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
             connBinding.btnModePanel.setTextColor(txtPrim)
+            connBinding.btnModePanel.iconTint = ColorStateList.valueOf(txtPrim)
 
             connBinding.cardPanelServers.visibility = View.GONE
             connBinding.tilProfileName.visibility = View.VISIBLE
@@ -1165,11 +1318,11 @@ class MainActivity : AppCompatActivity() {
         connBinding.etProfileName.setText(config.profileName)
 
         if (config.lockServerAndProxy || config.usePanelMode) {
-            connBinding.etSshHost.setText("🔒 Servidor protegido")
+            connBinding.etSshHost.setText("Servidor protegido")
             connBinding.etSshPort.setText("***")
-            connBinding.etProxyHost.setText("🔒 Protegido")
+            connBinding.etProxyHost.setText("Protegido")
             connBinding.etProxyPort.setText("***")
-            connBinding.etSniHost.setText("🔒 Protegido")
+            connBinding.etSniHost.setText("Protegido")
         } else {
             connBinding.etSshHost.setText(config.sshHost)
             connBinding.etSshPort.setText(config.sshPort.toString())
@@ -1189,12 +1342,12 @@ class MainActivity : AppCompatActivity() {
 
         when {
             config.forceHwidAuth -> {
-                connBinding.etUsername.setText("🔑 Reconocimiento HWID")
+                connBinding.etUsername.setText("Reconocimiento HWID")
                 connBinding.etPassword.setText("")
                 connBinding.etPrivateKey.setText("")
             }
             config.lockCredentials -> {
-                connBinding.etUsername.setText("🔒 Protegido")
+                connBinding.etUsername.setText("Protegido")
                 connBinding.etPassword.setText("")
                 connBinding.etPrivateKey.setText("")
             }
@@ -1214,9 +1367,9 @@ class MainActivity : AppCompatActivity() {
         } else {
             "Modo Gaming (Apagado)"
         }
-        binding.btnDrawerExcludedApps.text = "Aplicaciones excluidas (${config.excludedApps.size})"
+        binding.btnDrawerExcludedApps.text = "Aplicaciones Excluidas (${config.excludedApps.size})"
         binding.btnDrawerWifiShare.text = when {
-            !config.allowWifiShare -> "Pasar Wi-Fi (🔒 Bloqueado)"
+            !config.allowWifiShare -> "Pasar Wi-Fi (Bloqueado)"
             config.wifiShareEnabled -> "Pasar Wi-Fi (Activo :${config.wifiSharePort})"
             else -> "Pasar Wi-Fi (Apagado)"
         }
@@ -1227,7 +1380,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (config.lockPayload) {
-            payloadBinding.etPayload.setText("🔒 Payload encriptado y bloqueado por el creador")
+            payloadBinding.etPayload.setText("Payload encriptado y bloqueado por el creador")
         } else {
             payloadBinding.etPayload.setText(config.payload)
         }
@@ -1288,13 +1441,11 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     VpnStateBus.state.collect { st ->
-                        val msg = VpnStateBus.statusMessage.value
-                        drawState(st, msg)
-                        maybeSuggestOptimizationOnInstability(st, msg)
+                        drawState(st, VpnStateBus.statusMessage.value)
                         if (st == VpnState.CONNECTED && !syncedDuringCurrentVpn) {
                             syncedDuringCurrentVpn = true
-                            delay(2_000)
-                            refreshPanelDataFromNetwork(silent = true)
+                            delay(1_500)
+                            refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
                         } else if (st == VpnState.DISCONNECTED) {
                             syncedDuringCurrentVpn = false
                         }
@@ -1316,9 +1467,10 @@ class MainActivity : AppCompatActivity() {
                 launch { VpnStateBus.stats.collect { drawStats(it) } }
                 launch { VpnStateBus.logs.collect { drawLogs(it) } }
                 launch {
+                    // Sincronización EN VIVO con el Panel cada 3.5 segundos
                     while (isActive) {
-                        delay(180_000L)
-                        refreshPanelDataFromNetwork(silent = true)
+                        delay(LIVE_SYNC_INTERVAL_MS)
+                        refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
                     }
                 }
             }
@@ -1332,7 +1484,7 @@ class MainActivity : AppCompatActivity() {
         lastBannerContent = fileBanner
 
         if (hasBanner) {
-            bannerBinding.tvBannerPageTitle.text = "📢 BANNER DEL SERVIDOR"
+            bannerBinding.tvBannerPageTitle.text = "BANNER DEL SERVIDOR"
             SaveAndDialogsHelper.renderHtmlIntoWebView(bannerBinding.webBannerPage, fileBanner)
         }
 
@@ -1352,9 +1504,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun drawState(state: VpnState, message: String) {
         binding.tvConnectionSubtitle.text = message
-        val cyan = ContextCompat.getColor(this, R.color.accent_cyan)
+        val dark = ContextCompat.getColor(this, R.color.bg_primary)
         val blue = ContextCompat.getColor(this, R.color.accent_blue)
-        val green = ContextCompat.getColor(this, R.color.accent_green)
         val amber = ContextCompat.getColor(this, R.color.accent_amber)
         val red = ContextCompat.getColor(this, R.color.accent_red)
         val gray = ContextCompat.getColor(this, R.color.text_secondary)
@@ -1364,8 +1515,10 @@ class MainActivity : AppCompatActivity() {
                 binding.badgeStatus.text = getString(R.string.status_disconnected)
                 binding.badgeStatus.setTextColor(gray)
                 binding.btnConnectToggle.text = getString(R.string.btn_connect)
-                binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(cyan)
-                binding.tvDuration.text = "⏱ 0h 00m 00s"
+                binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(activePrimaryColor)
+                binding.btnConnectToggle.setTextColor(dark)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
+                binding.tvDuration.text = "0h 00m 00s"
                 binding.tvDuration.setTextColor(gray)
             }
             VpnState.CONNECTING -> {
@@ -1373,26 +1526,34 @@ class MainActivity : AppCompatActivity() {
                 binding.badgeStatus.setTextColor(amber)
                 binding.btnConnectToggle.text = "CANCELAR"
                 binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(amber)
+                binding.btnConnectToggle.setTextColor(dark)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
             }
             VpnState.RECONNECTING -> {
                 binding.badgeStatus.text = "RECONECTANDO"
                 binding.badgeStatus.setTextColor(amber)
                 binding.btnConnectToggle.text = getString(R.string.btn_disconnect)
                 binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(blue)
+                binding.btnConnectToggle.setTextColor(Color.WHITE)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(Color.WHITE)
             }
             VpnState.CONNECTED -> {
                 binding.badgeStatus.text = getString(R.string.status_connected)
-                binding.badgeStatus.setTextColor(green)
+                binding.badgeStatus.setTextColor(activeSecondaryColor)
                 binding.btnConnectToggle.text = getString(R.string.btn_disconnect)
                 binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(red)
-                binding.tvDuration.setTextColor(green)
+                binding.btnConnectToggle.setTextColor(Color.WHITE)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(Color.WHITE)
+                binding.tvDuration.setTextColor(activeSecondaryColor)
             }
             VpnState.ERROR -> {
                 binding.badgeStatus.text = "ERROR"
                 binding.badgeStatus.setTextColor(red)
                 binding.btnConnectToggle.text = getString(R.string.btn_connect)
-                binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(cyan)
-                binding.tvDuration.text = "⏱ 0h 00m 00s"
+                binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(activePrimaryColor)
+                binding.btnConnectToggle.setTextColor(dark)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
+                binding.tvDuration.text = "0h 00m 00s"
                 binding.tvDuration.setTextColor(gray)
             }
         }
@@ -1406,12 +1567,12 @@ class MainActivity : AppCompatActivity() {
             val sec = ((System.currentTimeMillis() - stats.connectedSinceMs) / 1000L).coerceAtLeast(0L)
             binding.tvDuration.text = String.format(
                 Locale.US,
-                "⏱ %dh %02dm %02ds",
+                "%dh %02dm %02ds",
                 sec / 3600L,
                 (sec % 3600L) / 60L,
                 sec % 60L
             )
-            binding.tvDuration.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
+            binding.tvDuration.setTextColor(activeSecondaryColor)
         }
     }
 
@@ -1490,6 +1651,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val LIVE_SYNC_INTERVAL_MS = 3_500L
         private const val ID_BANNER = 1L
         private const val ID_CONN = 2L
         private const val ID_PAYLOAD = 3L
