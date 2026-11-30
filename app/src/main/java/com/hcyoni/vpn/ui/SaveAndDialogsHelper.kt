@@ -36,6 +36,7 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -73,6 +74,13 @@ object SaveAndDialogsHelper {
         val packageName: String,
         val icon: Drawable
     )
+
+    private fun showDialogTvReady(context: Context, builder: MaterialAlertDialogBuilder): AlertDialog {
+        val dialog = builder.create()
+        dialog.show()
+        TvModeHelper.enhanceDialog(context, dialog)
+        return dialog
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun configureBannerWebView(webView: WebView, context: Context) {
@@ -222,23 +230,29 @@ object SaveAndDialogsHelper {
         configureBannerWebView(wv, context)
         renderHtmlIntoWebView(wv, content)
 
-        nestedScroll.addView(wv)
-        frame.addView(nestedScroll)
-        root.addView(tvTitle)
-        root.addView(frame)
-
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Demostración del Banner")
-            .setView(root)
-            .setPositiveButton("Volver a editar", null)
-            .setOnDismissListener {
+        wv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
                 try {
                     wv.stopLoading()
                     wv.destroy()
                 } catch (_: Exception) {
                 }
             }
-            .show()
+        })
+
+        nestedScroll.addView(wv)
+        frame.addView(nestedScroll)
+        root.addView(tvTitle)
+        root.addView(frame)
+
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Demostración del Banner")
+                .setView(root)
+                .setPositiveButton("Volver a editar", null)
+        )
     }
 
     fun showEncryptedSaveDialog(
@@ -248,11 +262,13 @@ object SaveAndDialogsHelper {
         onReadyToExport: (filename: String, configToSave: VpnConfig, filePassword: String) -> Unit
     ) {
         if (baseConfig.hasAnyLock()) {
-            MaterialAlertDialogBuilder(activity)
-                .setTitle("Archivo protegido")
-                .setMessage("Esta configuración fue bloqueada por su creador y no se puede re-exportar. Usa el botón Borrar Configuración para crear una nueva desde cero.")
-                .setPositiveButton("Entendido", null)
-                .show()
+            showDialogTvReady(
+                activity,
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("Archivo protegido")
+                    .setMessage("Esta configuración fue bloqueada por su creador y no se puede re-exportar. Usa el botón Borrar Configuración para crear una nueva desde cero.")
+                    .setPositiveButton("Entendido", null)
+            )
             return
         }
 
@@ -332,75 +348,77 @@ object SaveAndDialogsHelper {
             showBannerPreviewDialog(activity, dlg.etSaveNote.text?.toString().orEmpty())
         }
 
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("Guardar Archivo Encriptado (.yoni)")
-            .setView(dlg.root)
-            .setPositiveButton("Guardar") { _, _ ->
-                val rawName = dlg.etSaveFilename.text?.toString()?.trim().orEmpty().ifBlank { "hc-yoni" }
-                val cleanName = if (rawName.endsWith(".yoni", ignoreCase = true)) rawName else "$rawName.yoni"
+        showDialogTvReady(
+            activity,
+            MaterialAlertDialogBuilder(activity)
+                .setTitle("Guardar Archivo Encriptado (.yoni)")
+                .setView(dlg.root)
+                .setPositiveButton("Guardar") { _, _ ->
+                    val rawName = dlg.etSaveFilename.text?.toString()?.trim().orEmpty().ifBlank { "hc-yoni" }
+                    val cleanName = if (rawName.endsWith(".yoni", ignoreCase = true)) rawName else "$rawName.yoni"
 
-                val authWithHwid = dlg.cbAuthWithHwid.isChecked
-                val lockPayload = dlg.cbLockAll.isChecked || dlg.cbLockPayloadOnly.isChecked
-                val lockServer = dlg.cbLockAll.isChecked && !dlg.cbUnlockProxy.isChecked
-                val lockCreds = authWithHwid || (dlg.cbLockAll.isChecked && !dlg.cbUnlockUserPass.isChecked)
-                val allowWifi = dlg.cbAllowWifiShare.isChecked
+                    val authWithHwid = dlg.cbAuthWithHwid.isChecked
+                    val lockPayload = dlg.cbLockAll.isChecked || dlg.cbLockPayloadOnly.isChecked
+                    val lockServer = dlg.cbLockAll.isChecked && !dlg.cbUnlockProxy.isChecked
+                    val lockCreds = authWithHwid || (dlg.cbLockAll.isChecked && !dlg.cbUnlockUserPass.isChecked)
+                    val allowWifi = dlg.cbAllowWifiShare.isChecked
 
-                val targetHwid = if (dlg.cbLockHwid.isChecked) {
-                    dlg.etSaveTargetHwid.text?.toString()?.trim().orEmpty()
-                } else {
-                    ""
+                    val targetHwid = if (dlg.cbLockHwid.isChecked) {
+                        dlg.etSaveTargetHwid.text?.toString()?.trim().orEmpty()
+                    } else {
+                        ""
+                    }
+
+                    val expiry = if (dlg.cbLockExpired.isChecked) {
+                        if (chosenExpiryMs > 0L) chosenExpiryMs else (System.currentTimeMillis() + 7L * 86_400_000L)
+                    } else {
+                        0L
+                    }
+
+                    val filePass = if (dlg.cbUseFilePassword.isChecked) {
+                        dlg.etSaveFilePassword.text?.toString().orEmpty()
+                    } else {
+                        ""
+                    }
+
+                    val creatorTag = dlg.etSaveCreatorTag.text?.toString()?.trim().orEmpty()
+                        .ifBlank { "by: Yoni Gómez" }
+                    ConfigStore.saveLastCreatorTag(activity, creatorTag)
+
+                    val note = if (dlg.cbShowNote.isChecked) {
+                        dlg.etSaveNote.text?.toString()?.trim().orEmpty()
+                    } else {
+                        ""
+                    }
+                    if (dlg.cbShowNote.isChecked) {
+                        ConfigStore.saveLastCreatorBanner(activity, note)
+                    }
+
+                    val secured = baseConfig.copy(
+                        usePanelMode = false,
+                        selectedPanelServerId = "",
+                        username = if (authWithHwid) "" else baseConfig.username,
+                        password = if (authWithHwid) "" else baseConfig.password,
+                        privateKey = if (authWithHwid) "" else baseConfig.privateKey,
+                        useHwidWhenEmpty = true,
+                        forceHwidAuth = authWithHwid,
+                        allowWifiShare = allowWifi,
+                        wifiShareEnabled = if (allowWifi) baseConfig.wifiShareEnabled else false,
+                        lockPayload = lockPayload,
+                        lockServerAndProxy = lockServer,
+                        lockCredentials = lockCreds,
+                        mobileDataOnly = dlg.cbMobileDataOnly.isChecked,
+                        blockRoot = dlg.cbBlockRoot.isChecked,
+                        lockedHwid = targetHwid,
+                        expiryDateMillis = expiry,
+                        configNote = note,
+                        creatorTag = creatorTag,
+                        hideServerBanner = dlg.cbHideServerBanner.isChecked
+                    )
+                    onReadyToExport(cleanName, secured, filePass)
                 }
-
-                val expiry = if (dlg.cbLockExpired.isChecked) {
-                    if (chosenExpiryMs > 0L) chosenExpiryMs else (System.currentTimeMillis() + 7L * 86_400_000L)
-                } else {
-                    0L
-                }
-
-                val filePass = if (dlg.cbUseFilePassword.isChecked) {
-                    dlg.etSaveFilePassword.text?.toString().orEmpty()
-                } else {
-                    ""
-                }
-
-                val creatorTag = dlg.etSaveCreatorTag.text?.toString()?.trim().orEmpty()
-                    .ifBlank { "by: Yoni Gómez" }
-                ConfigStore.saveLastCreatorTag(activity, creatorTag)
-
-                val note = if (dlg.cbShowNote.isChecked) {
-                    dlg.etSaveNote.text?.toString()?.trim().orEmpty()
-                } else {
-                    ""
-                }
-                if (dlg.cbShowNote.isChecked) {
-                    ConfigStore.saveLastCreatorBanner(activity, note)
-                }
-
-                val secured = baseConfig.copy(
-                    usePanelMode = false,
-                    selectedPanelServerId = "",
-                    username = if (authWithHwid) "" else baseConfig.username,
-                    password = if (authWithHwid) "" else baseConfig.password,
-                    privateKey = if (authWithHwid) "" else baseConfig.privateKey,
-                    useHwidWhenEmpty = true,
-                    forceHwidAuth = authWithHwid,
-                    allowWifiShare = allowWifi,
-                    wifiShareEnabled = if (allowWifi) baseConfig.wifiShareEnabled else false,
-                    lockPayload = lockPayload,
-                    lockServerAndProxy = lockServer,
-                    lockCredentials = lockCreds,
-                    mobileDataOnly = dlg.cbMobileDataOnly.isChecked,
-                    blockRoot = dlg.cbBlockRoot.isChecked,
-                    lockedHwid = targetHwid,
-                    expiryDateMillis = expiry,
-                    configNote = note,
-                    creatorTag = creatorTag,
-                    hideServerBanner = dlg.cbHideServerBanner.isChecked
-                )
-                onReadyToExport(cleanName, secured, filePass)
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+                .setNegativeButton("Cancelar", null)
+        )
     }
 
     fun saveYoniToHcYoniFolder(
@@ -477,20 +495,22 @@ object SaveAndDialogsHelper {
         result: SavedFileResult,
         onSaveOtherFolder: () -> Unit
     ) {
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Servidor Guardado")
-            .setMessage(
-                "✅ Guardado en tu carpeta:\n${result.displayPath}\n\n" +
-                    "Puedes enviarlo por WhatsApp ahora mismo o encontrarlo en Descargas → HC YONI."
-            )
-            .setPositiveButton("Compartir (WhatsApp)") { _, _ ->
-                shareYoniFile(context, result.shareFile)
-            }
-            .setNeutralButton("Otra carpeta") { _, _ ->
-                onSaveOtherFolder()
-            }
-            .setNegativeButton("Cerrar", null)
-            .show()
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Servidor Guardado")
+                .setMessage(
+                    "✅ Guardado en tu carpeta:\n${result.displayPath}\n\n" +
+                        "Puedes enviarlo por WhatsApp ahora mismo o encontrarlo en Descargas → HC YONI."
+                )
+                .setPositiveButton("Compartir (WhatsApp)") { _, _ ->
+                    shareYoniFile(context, result.shareFile)
+                }
+                .setNeutralButton("Otra carpeta") { _, _ ->
+                    onSaveOtherFolder()
+                }
+                .setNegativeButton("Cerrar", null)
+        )
     }
 
     fun shareYoniFile(context: Context, file: File) {
@@ -519,11 +539,13 @@ object SaveAndDialogsHelper {
         onSave: (enabled: Boolean, port: Int) -> Unit
     ) {
         if (!current.allowWifiShare) {
-            MaterialAlertDialogBuilder(context)
-                .setTitle("Pasar Wi-Fi (Hotspot)")
-                .setMessage("🔒 Esta función fue bloqueada por el creador del servidor.")
-                .setPositiveButton("Entendido", null)
-                .show()
+            showDialogTvReady(
+                context,
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Pasar Wi-Fi (Hotspot)")
+                    .setMessage("🔒 Esta función fue bloqueada por el creador del servidor.")
+                    .setPositiveButton("Entendido", null)
+            )
             return
         }
 
@@ -536,6 +558,7 @@ object SaveAndDialogsHelper {
         val swEnable = MaterialSwitch(context).apply {
             text = "Activar Proxy para Pasar Wi-Fi"
             isChecked = current.wifiShareEnabled
+            isFocusable = true
         }
         val etPort = EditText(context).apply {
             hint = "Puerto del proxy (8080)"
@@ -560,19 +583,21 @@ object SaveAndDialogsHelper {
         box.addView(etPort)
         box.addView(tvGuide)
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Pasar Wi-Fi (Hotspot)")
-            .setView(box)
-            .setPositiveButton("Aplicar") { _, _ ->
-                val p = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 8080
-                onSave(swEnable.isChecked, p)
-            }
-            .setNeutralButton("Copiar IP:Puerto") { _, _ ->
-                val p = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 8080
-                onCopyProxyAddr("$lanIp:$p")
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Pasar Wi-Fi (Hotspot)")
+                .setView(box)
+                .setPositiveButton("Aplicar") { _, _ ->
+                    val p = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 8080
+                    onSave(swEnable.isChecked, p)
+                }
+                .setNeutralButton("Copiar IP:Puerto") { _, _ ->
+                    val p = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 8080
+                    onCopyProxyAddr("$lanIp:$p")
+                }
+                .setNegativeButton("Cancelar", null)
+        )
     }
 
     fun showFullSettingsDialog(
@@ -582,6 +607,7 @@ object SaveAndDialogsHelper {
     ) {
         val density = context.resources.displayMetrics.density
         val cyan = ContextCompat.getColor(context, R.color.accent_cyan)
+        val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
         val scroll = ScrollView(context)
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -601,6 +627,24 @@ object SaveAndDialogsHelper {
                 setTextColor(cyan)
                 setPadding(0, (10 * density).toInt(), 0, (4 * density).toInt())
             }
+        }
+
+        val wasTvMode = ConfigStore.isTvModeEnabled(context)
+        val isHardwareTv = BatteryAndSystemHelper.isTvDevice(context)
+        val swTvMode = MaterialSwitch(context).apply {
+            text = "📺 Modo TV (Control Remoto / D-Pad)"
+            isChecked = wasTvMode
+            isFocusable = true
+        }
+        val tvModeDesc = TextView(context).apply {
+            text = if (isHardwareTv) {
+                "TV detectada automáticamente. Resalta cada apartado con borde luminoso y muestra primero los Servidores del Panel."
+            } else {
+                "Actívalo si usas TV Box o control remoto: resalta cada apartado y muestra primero los Servidores del Panel."
+            }
+            textSize = 11.5f
+            setTextColor(txtSecondary)
+            setPadding(0, 0, 0, (6 * density).toInt())
         }
 
         val swUdpgw = CheckBox(context).apply {
@@ -664,6 +708,9 @@ object SaveAndDialogsHelper {
         }
 
         listOf(
+            sectionHeader("MODO TELEVISOR Y CONTROL REMOTO"),
+            swTvMode,
+            tvModeDesc,
             sectionHeader("MODO JUEGOS Y PUERTO UDP"),
             swUdpgw,
             etPort,
@@ -683,31 +730,43 @@ object SaveAndDialogsHelper {
 
         scroll.addView(box)
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Ajustes de HC YONI")
-            .setView(scroll)
-            .setPositiveButton("Guardar") { _, _ ->
-                val port = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 7300
-                val d1 = etDns1.text?.toString()?.trim().orEmpty().ifBlank { "8.8.8.8" }
-                val d2 = etDns2.text?.toString()?.trim().orEmpty().ifBlank { "1.1.1.1" }
-                val ping = etKeepAlive.text?.toString()?.toIntOrNull()?.coerceIn(5, 120) ?: 25
-                onApply(
-                    current.copy(
-                        udpgwEnabled = swUdpgw.isChecked,
-                        udpgwPort = port,
-                        useCustomDns = swDns.isChecked,
-                        dnsServer = d1,
-                        secondaryDns = d2,
-                        keepAliveIntervalSec = ping,
-                        useHwidWhenEmpty = true,
-                        autoReconnect = swReconnect.isChecked,
-                        autoStartOnBoot = swBoot.isChecked,
-                        enableIpv6 = swIpv6.isChecked
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Ajustes de HC YONI")
+                .setView(scroll)
+                .setPositiveButton("Guardar") { _, _ ->
+                    val tvOn = swTvMode.isChecked
+                    ConfigStore.setTvModeEnabled(context, tvOn)
+
+                    val port = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 7300
+                    val d1 = etDns1.text?.toString()?.trim().orEmpty().ifBlank { "8.8.8.8" }
+                    val d2 = etDns2.text?.toString()?.trim().orEmpty().ifBlank { "1.1.1.1" }
+                    val ping = etKeepAlive.text?.toString()?.toIntOrNull()?.coerceIn(5, 120) ?: 25
+                    val preferPanel = if (tvOn && !wasTvMode && !current.hasAnyLock()) {
+                        true
+                    } else {
+                        current.usePanelMode
+                    }
+
+                    onApply(
+                        current.copy(
+                            usePanelMode = preferPanel,
+                            udpgwEnabled = swUdpgw.isChecked,
+                            udpgwPort = port,
+                            useCustomDns = swDns.isChecked,
+                            dnsServer = d1,
+                            secondaryDns = d2,
+                            keepAliveIntervalSec = ping,
+                            useHwidWhenEmpty = true,
+                            autoReconnect = swReconnect.isChecked,
+                            autoStartOnBoot = swBoot.isChecked,
+                            enableIpv6 = swIpv6.isChecked
+                        )
                     )
-                )
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+                }
+                .setNegativeButton("Cancelar", null)
+        )
     }
 
     fun showBatteryProtectionDialog(context: Context) {
@@ -903,11 +962,13 @@ object SaveAndDialogsHelper {
             }
         }
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Optimizador de Dispositivo")
-            .setView(scroll)
-            .setPositiveButton("Cerrar", null)
-            .show()
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Optimizador de Dispositivo")
+                .setView(scroll)
+                .setPositiveButton("Cerrar", null)
+        )
     }
 
     fun showAutoOptimizationSuggestionDialog(
@@ -922,15 +983,17 @@ object SaveAndDialogsHelper {
             ""
         }
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("⚡ Optimizar para ${profile.displayName}")
-            .setMessage(
-                "$reason\n\n" +
-                    "Detectamos que tu ${profile.brand} tiene restricciones de batería activas para esta app.$vendorHint"
-            )
-            .setPositiveButton("Optimizar ahora") { _, _ -> onOpenOptimizer() }
-            .setNegativeButton("Ahora no", null)
-            .show()
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("⚡ Optimizar para ${profile.displayName}")
+                .setMessage(
+                    "$reason\n\n" +
+                        "Detectamos que tu ${profile.brand} tiene restricciones de batería activas para esta app.$vendorHint"
+                )
+                .setPositiveButton("Optimizar ahora") { _, _ -> onOpenOptimizer() }
+                .setNegativeButton("Ahora no", null)
+        )
     }
 
     fun showImportPasswordPrompt(
@@ -945,14 +1008,16 @@ object SaveAndDialogsHelper {
             setPadding(48, 24, 48, 8)
             addView(input)
         }
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Archivo protegido con clave")
-            .setView(box)
-            .setPositiveButton("Abrir") { _, _ ->
-                onPasswordEntered(input.text?.toString().orEmpty())
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Archivo protegido con clave")
+                .setView(box)
+                .setPositiveButton("Abrir") { _, _ ->
+                    onPasswordEntered(input.text?.toString().orEmpty())
+                }
+                .setNegativeButton("Cancelar", null)
+        )
     }
 
     fun showUsageCreditsDialog(context: Context, myHwid: String, onCopyPhone: () -> Unit) {
@@ -971,18 +1036,20 @@ object SaveAndDialogsHelper {
             Funciones principales:
             • Servidores en la nube sincronizados automáticamente.
             • Conexión mediante reconocimiento de HWID por defecto.
+            • Modo TV automático o manual para control remoto.
             • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
-            • Los archivos .yoni recibidos por WhatsApp se abren directamente con HC YONI.
             • Modo Gaming Exclusivo: concentra 100% del internet solo en tus juegos elegidos.
             • Túnel persistente en proceso separado (:vpn) aunque cierres la app.
         """.trimIndent()
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Avisos de Uso y Créditos")
-            .setMessage(msg)
-            .setPositiveButton("Cerrar", null)
-            .setNeutralButton("Copiar número") { _, _ -> onCopyPhone() }
-            .show()
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Avisos de Uso y Créditos")
+                .setMessage(msg)
+                .setPositiveButton("Cerrar", null)
+                .setNeutralButton("Copiar número") { _, _ -> onCopyPhone() }
+        )
     }
 
     fun showExcludedAppsPicker(
@@ -1082,6 +1149,7 @@ object SaveAndDialogsHelper {
                 MaterialSwitch(activity).apply {
                     text = switchLabel
                     isChecked = initialSwitchOn
+                    isFocusable = true
                     setPadding(4, 0, 4, 12)
                 }.also { box.addView(it) }
             } else {
@@ -1187,14 +1255,16 @@ object SaveAndDialogsHelper {
                 )
             )
 
-            MaterialAlertDialogBuilder(activity)
-                .setTitle(title)
-                .setView(box)
-                .setPositiveButton("Guardar") { _, _ ->
-                    onSaved(swToggle?.isChecked ?: true, selected.toSet())
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
+            showDialogTvReady(
+                activity,
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle(title)
+                    .setView(box)
+                    .setPositiveButton("Guardar") { _, _ ->
+                        onSaved(swToggle?.isChecked ?: true, selected.toSet())
+                    }
+                    .setNegativeButton("Cancelar", null)
+            )
         }
     }
 }
