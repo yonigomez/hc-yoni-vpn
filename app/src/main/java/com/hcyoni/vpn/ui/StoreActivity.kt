@@ -2,11 +2,14 @@ package com.hcyoni.vpn.ui
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
 import android.view.View
+import android.view.ViewTreeObserver
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -18,9 +21,13 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.hcyoni.vpn.R
+import com.hcyoni.vpn.data.ConfigStore
+import com.hcyoni.vpn.data.PanelRepository
 import com.hcyoni.vpn.databinding.ActivityStoreBinding
 import java.util.Locale
 
@@ -29,6 +36,7 @@ class StoreActivity : AppCompatActivity() {
     private lateinit var binding: ActivityStoreBinding
     private var initialStoreUrl: String = ""
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var tvFocusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -61,11 +69,51 @@ class StoreActivity : AppCompatActivity() {
             return
         }
 
+        applyThemeToStoreBar()
         setupWebView()
         setupButtons()
         setupBackNavigation()
 
+        if (ConfigStore.isTvModeEnabled(this)) {
+            TvModeHelper.prepareInteractiveHierarchy(binding.storeTopBar, true)
+            tvFocusListener = TvModeHelper.attachWindowFocusHighlighter(
+                window = window,
+                context = this,
+                isEnabledProvider = { ConfigStore.isTvModeEnabled(this) }
+            )
+        }
+
         binding.webStore.loadUrl(initialStoreUrl)
+    }
+
+    private fun applyThemeToStoreBar() {
+        val cached = PanelRepository.loadCached(this)
+        val theme = PanelRepository.resolveTheme(cached, ConfigStore.loadActiveThemeId(this))
+        val dark = ContextCompat.getColor(this, R.color.bg_primary)
+        val bgStart = safeColor(theme.bgStart, dark)
+        val primary = safeColor(theme.accentPrimary, ContextCompat.getColor(this, R.color.accent_cyan))
+        val secondary = safeColor(theme.accentSecondary, ContextCompat.getColor(this, R.color.accent_green))
+
+        binding.rootStore.setBackgroundColor(bgStart)
+        binding.storeTopBar.setBackgroundColor(bgStart)
+        binding.btnStoreBack.setTextColor(primary)
+        binding.btnStoreBack.iconTint = ColorStateList.valueOf(primary)
+        binding.btnStoreReload.iconTint = ColorStateList.valueOf(secondary)
+        binding.btnStoreBrowser.backgroundTintList = ColorStateList.valueOf(primary)
+        binding.btnStoreBrowser.setTextColor(dark)
+        binding.btnStoreBrowser.iconTint = ColorStateList.valueOf(dark)
+        binding.progressStore.setIndicatorColor(primary)
+    }
+
+    private fun safeColor(raw: String, fallback: Int): Int {
+        val t = raw.trim()
+        if (t.isEmpty()) return fallback
+        val hex = if (t.startsWith("#")) t else "#$t"
+        return try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            fallback
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -104,7 +152,7 @@ class StoreActivity : AppCompatActivity() {
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 val clean = title?.trim().orEmpty()
                 if (clean.isNotEmpty() && !clean.contains("http", ignoreCase = true)) {
-                    binding.tvStoreTitle.text = "🛒 $clean"
+                    binding.tvStoreTitle.text = clean
                 }
             }
 
@@ -293,6 +341,8 @@ class StoreActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        TvModeHelper.detachWindowFocusHighlighter(window, tvFocusListener)
+        tvFocusListener = null
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         binding.webStore.stopLoading()
