@@ -12,6 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
@@ -27,8 +28,13 @@ import java.net.Socket
 import java.net.SocketAddress
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -37,6 +43,7 @@ class LocalSocks5Server(
     private val sessionProvider: () -> Session?,
     private val dnsPrimary: String,
     private val dnsSecondary: String,
+    private val useCustomDns: Boolean = false,
     private val enableIpv6: Boolean,
     private val udpgwEnabled: Boolean,
     private val udpgwPort: Int,
@@ -48,7 +55,46 @@ class LocalSocks5Server(
         val expiresAtMs: Long
     )
 
-    private val executor = Executors.newCachedThreadPool()
+    private class DohKeepAliveConn(
+        val channel: ChannelDirectTCPIP,
+        val tlsSocket: SSLSocket,
+        val input: BufferedInputStream,
+        val output: OutputStream,
+        val hostHeader: String,
+        @Volatile var lastUsedMs: Long = System.currentTimeMillis()
+    ) {
+        fun isUsable(nowMs: Long): Boolean {
+            return !tlsSocket.isClosed &&
+                channel.isConnected &&
+                !channel.isClosed &&
+                (nowMs - lastUsedMs) < 40_000L
+        }
+
+        fun closeQuietly() {
+            try {
+                tlsSocket.close()
+            } catch (_: Exception) {
+            }
+            try {
+                channel.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private val threadCounter = AtomicInteger(0)
+    private val executor = ThreadPoolExecutor(
+        16,
+        256,
+        45L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { runnable ->
+            Thread(runnable, "HCYoni-Socks-${threadCounter.incrementAndGet()}").apply {
+                isDaemon = true
+            }
+        }
+    )
     private val dispatcher = executor.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
@@ -56,6 +102,7 @@ class LocalSocks5Server(
     private val activeChannels = ConcurrentHashMap.newKeySet<ChannelDirectTCPIP>()
     private val domainIpv4Cache = ConcurrentHashMap<String, InetAddress>()
     private val dnsWireCache = ConcurrentHashMap<String, CachedDnsReply>()
+    private val dohPool = ConcurrentLinkedDeque<DohKeepAliveConn>()
 
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -94,9 +141,22 @@ class LocalSocks5Server(
             while (isActive && !server.isClosed) {
                 try {
                     val client = server.accept()
-                    client.tcpNoDelay = true
+                    try {
+                        client.tcpNoDelay = true
+                        client.receiveBufferSize = 131_072
+                        client.sendBufferSize = 131_072
+                    } catch (_: Exception) {
+                    }
                     activeSockets.add(client)
-                    launch { handleClient(client) }
+                    try {
+                        launch { handleClient(client) }
+                    } catch (_: Throwable) {
+                        activeSockets.remove(client)
+                        try {
+                            client.close()
+                        } catch (_: Exception) {
+                        }
+                    }
                 } catch (_: IOException) {
                     break
                 }
@@ -116,6 +176,11 @@ class LocalSocks5Server(
         }
         serverSocket = null
         listeningPort = 0
+
+        while (true) {
+            val conn = dohPool.pollFirst() ?: break
+            conn.closeQuietly()
+        }
 
         activeChannels.forEach { ch ->
             try {
@@ -241,7 +306,7 @@ class LocalSocks5Server(
 
             val sshIn = channel.inputStream
             val sshOut = channel.outputStream
-            channel.connect(10_000)
+            channel.connect(8_000)
             activeChannels.add(channel)
 
             sendSocksReply(clientOut, 0x00)
@@ -257,11 +322,7 @@ class LocalSocks5Server(
 
             coroutineScope {
                 val up = launch {
-                    try {
-                        Thread.currentThread().priority = Thread.NORM_PRIORITY - 1
-                    } catch (_: Exception) {
-                    }
-                    copyStream(clientIn, sshOut, 8_192) { bytes ->
+                    copyStreamFast(clientIn, sshOut, 32_768) { bytes ->
                         lastActivityMs.set(System.currentTimeMillis())
                         txBytes.addAndGet(bytes)
                     }
@@ -272,11 +333,7 @@ class LocalSocks5Server(
                     }
                 }
                 val down = launch {
-                    try {
-                        Thread.currentThread().priority = Thread.NORM_PRIORITY + 1
-                    } catch (_: Exception) {
-                    }
-                    copyStream(sshIn, clientOut, 32_768) { bytes ->
+                    copyStreamFast(sshIn, clientOut, 65_536) { bytes ->
                         lastActivityMs.set(System.currentTimeMillis())
                         rxBytes.addAndGet(bytes)
                     }
@@ -290,14 +347,13 @@ class LocalSocks5Server(
                     } catch (_: Exception) {
                     }
                 }
-                // Si la app cerró su lado y el servidor remoto no envía nada por 8s, liberar canal zombi
                 val reaper = launch {
                     while (!upDone.get() && !downDone.get()) {
-                        delay(1_000)
+                        delay(1_500)
                     }
                     while (upDone.get() && !downDone.get()) {
-                        delay(2_000)
-                        if (System.currentTimeMillis() - lastActivityMs.get() >= 8_000L) {
+                        delay(2_500)
+                        if (System.currentTimeMillis() - lastActivityMs.get() >= 12_000L) {
                             try {
                                 channel.disconnect()
                             } catch (_: Exception) {
@@ -511,7 +567,7 @@ class LocalSocks5Server(
     }
 
     private fun resolveDnsWithCache(query: ByteArray): ByteArray? {
-        if (query.size <= 4) return null
+        if (query.size < 12) return null
         val keyBytes = query.copyOfRange(2, query.size)
         val cacheKey = Base64.getEncoder().encodeToString(keyBytes)
         val now = System.currentTimeMillis()
@@ -525,19 +581,34 @@ class LocalSocks5Server(
         }
 
         val resp = resolveDnsUncached(query) ?: return null
-        if (dnsWireCache.size > 1500) {
-            dnsWireCache.clear()
+        if (dnsWireCache.size > 2500) {
+            val expiredKeys = dnsWireCache.entries.filter { now >= it.value.expiresAtMs }.map { it.key }
+            if (expiredKeys.isNotEmpty()) {
+                expiredKeys.forEach { dnsWireCache.remove(it) }
+            } else {
+                dnsWireCache.clear()
+            }
         }
-        dnsWireCache[cacheKey] = CachedDnsReply(resp.clone(), now + 90_000L)
+        dnsWireCache[cacheKey] = CachedDnsReply(resp.clone(), now + 120_000L)
         return resp
     }
 
     private fun resolveDnsUncached(query: ByteArray): ByteArray? {
         val now = System.currentTimeMillis()
+        if (useCustomDns) {
+            if (now >= tcp53BlockedUntilMs.get()) {
+                val tcpResp = resolveDnsOverSshTcp(query, listOf(dnsPrimary, dnsSecondary))
+                if (tcpResp != null) return tcpResp
+                tcp53BlockedUntilMs.set(now + 180_000L)
+            }
+            return resolveDnsOverHttps443(query)
+        }
+
+        // Modo automático: probar TCP-53 rápido una vez y priorizar DoH Keep-Alive 443
         if (now >= tcp53BlockedUntilMs.get()) {
-            val tcpResp = resolveDnsOverSshTcp(query)
+            val tcpResp = resolveDnsOverSshTcp(query, listOf("1.1.1.1", "8.8.8.8"))
             if (tcpResp != null) return tcpResp
-            tcp53BlockedUntilMs.set(now + 120_000L)
+            tcp53BlockedUntilMs.set(now + 600_000L)
         }
         return resolveDnsOverHttps443(query)
     }
@@ -616,11 +687,11 @@ class LocalSocks5Server(
         return -1
     }
 
-    private fun resolveDnsOverSshTcp(query: ByteArray): ByteArray? {
+    private fun resolveDnsOverSshTcp(query: ByteArray, dnsTargets: List<String>): ByteArray? {
         val session = sessionProvider() ?: return null
         if (!session.isConnected) return null
 
-        val targets = listOf(dnsPrimary, dnsSecondary)
+        val targets = dnsTargets
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -636,7 +707,7 @@ class LocalSocks5Server(
 
                 val chIn = DataInputStream(ch.inputStream)
                 val chOut = ch.outputStream
-                ch.connect(2_500)
+                ch.connect(1_100)
                 activeChannels.add(ch)
 
                 val framed = ByteArray(2 + query.size)
@@ -666,92 +737,167 @@ class LocalSocks5Server(
     }
 
     private fun resolveDnsOverHttps443(query: ByteArray): ByteArray? {
-        val session = sessionProvider() ?: return null
-        if (!session.isConnected) return null
+        val now = System.currentTimeMillis()
+        while (true) {
+            val pooled = dohPool.pollFirst() ?: break
+            if (!pooled.isUsable(now)) {
+                pooled.closeQuietly()
+                continue
+            }
+            val result = executeDohPost(pooled, query)
+            if (result != null) {
+                return result
+            }
+            pooled.closeQuietly()
+        }
 
         val endpoints = listOf("1.1.1.1" to "cloudflare-dns.com", "8.8.8.8" to "dns.google")
         for ((ip, hostHeader) in endpoints) {
-            var ch: ChannelDirectTCPIP? = null
-            var tlsSock: SSLSocket? = null
-            try {
-                ch = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                ch.setHost(ip)
-                ch.setPort(443)
-                ch.setOrgIPAddress("127.0.0.1")
-                ch.setOrgPort(443)
-                val chIn = ch.inputStream
-                val chOut = ch.outputStream
-                ch.connect(4_500)
-                activeChannels.add(ch)
-
-                val adapter = ChannelSocketAdapter(ch, chIn, chOut)
-                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                tlsSock = factory.createSocket(adapter, hostHeader, 443, true) as SSLSocket
-                tlsSock.soTimeout = 4_500
-                tlsSock.startHandshake()
-
-                val reqHeaders = "POST /dns-query HTTP/1.1\r\n" +
-                    "Host: $hostHeader\r\n" +
-                    "Content-Type: application/dns-message\r\n" +
-                    "Accept: application/dns-message\r\n" +
-                    "Content-Length: ${query.size}\r\n" +
-                    "Connection: close\r\n\r\n"
-
-                val out = tlsSock.outputStream
-                out.write(reqHeaders.toByteArray(Charsets.ISO_8859_1))
-                out.write(query)
-                out.flush()
-
-                val respStream = tlsSock.inputStream
-                val rawAll = ByteArrayOutputStream()
-                val buf = ByteArray(4096)
-                while (true) {
-                    val n = respStream.read(buf)
-                    if (n <= 0) break
-                    rawAll.write(buf, 0, n)
-                    if (rawAll.size() > 16_384) break
-                }
-
-                val bytes = rawAll.toByteArray()
-                val splitIdx = findHeaderEnd(bytes)
-                if (splitIdx > 0 && splitIdx < bytes.size) {
-                    val headerText = String(bytes, 0, splitIdx, Charsets.ISO_8859_1)
-                    if (headerText.contains(" 200 ")) {
-                        return bytes.copyOfRange(splitIdx, bytes.size)
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                try {
-                    tlsSock?.close()
-                } catch (_: Exception) {
-                }
-                if (ch != null) {
-                    activeChannels.remove(ch)
-                    try {
-                        ch.disconnect()
-                    } catch (_: Exception) {
-                    }
-                }
+            val fresh = openDohConnection(ip, hostHeader) ?: continue
+            val result = executeDohPost(fresh, query)
+            if (result != null) {
+                return result
             }
+            fresh.closeQuietly()
         }
         return null
     }
 
-    private fun findHeaderEnd(bytes: ByteArray): Int {
-        for (i in 0 until bytes.size - 3) {
-            if (bytes[i] == '\r'.code.toByte() &&
-                bytes[i + 1] == '\n'.code.toByte() &&
-                bytes[i + 2] == '\r'.code.toByte() &&
-                bytes[i + 3] == '\n'.code.toByte()
-            ) {
-                return i + 4
+    private fun openDohConnection(ip: String, hostHeader: String): DohKeepAliveConn? {
+        val session = sessionProvider() ?: return null
+        if (!session.isConnected) return null
+
+        var ch: ChannelDirectTCPIP? = null
+        var tlsSock: SSLSocket? = null
+        return try {
+            ch = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+            ch.setHost(ip)
+            ch.setPort(443)
+            ch.setOrgIPAddress("127.0.0.1")
+            ch.setOrgPort(443)
+            val chIn = ch.inputStream
+            val chOut = ch.outputStream
+            ch.connect(3_500)
+
+            val adapter = ChannelSocketAdapter(ch, chIn, chOut)
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            tlsSock = factory.createSocket(adapter, hostHeader, 443, true) as SSLSocket
+            tlsSock.soTimeout = 4_000
+            tlsSock.startHandshake()
+
+            DohKeepAliveConn(
+                channel = ch,
+                tlsSocket = tlsSock,
+                input = BufferedInputStream(tlsSock.inputStream, 8192),
+                output = tlsSock.outputStream,
+                hostHeader = hostHeader
+            )
+        } catch (_: Exception) {
+            try {
+                tlsSock?.close()
+            } catch (_: Exception) {
             }
+            try {
+                ch?.disconnect()
+            } catch (_: Exception) {
+            }
+            null
         }
-        return -1
     }
 
-    private fun copyStream(
+    private fun executeDohPost(conn: DohKeepAliveConn, query: ByteArray): ByteArray? {
+        try {
+            val reqHeaders = "POST /dns-query HTTP/1.1\r\n" +
+                "Host: ${conn.hostHeader}\r\n" +
+                "Content-Type: application/dns-message\r\n" +
+                "Accept: application/dns-message\r\n" +
+                "Content-Length: ${query.size}\r\n" +
+                "Connection: keep-alive\r\n\r\n"
+
+            conn.output.write(reqHeaders.toByteArray(Charsets.ISO_8859_1))
+            conn.output.write(query)
+            conn.output.flush()
+
+            val statusLine = readHttpLine(conn.input) ?: return null
+            if (!statusLine.contains(" 200 ")) return null
+
+            var contentLength = -1
+            var isChunked = false
+            var connectionClose = false
+
+            while (true) {
+                val line = readHttpLine(conn.input) ?: return null
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    when (key) {
+                        "content-length" -> contentLength = value.toIntOrNull() ?: -1
+                        "transfer-encoding" -> if (value.contains("chunked", ignoreCase = true)) isChunked = true
+                        "connection" -> if (value.contains("close", ignoreCase = true)) connectionClose = true
+                    }
+                }
+            }
+
+            val body = when {
+                isChunked -> readChunkedBody(conn.input)
+                contentLength in 1..16_384 -> {
+                    val buf = ByteArray(contentLength)
+                    DataInputStream(conn.input).readFully(buf)
+                    buf
+                }
+                else -> null
+            } ?: return null
+
+            conn.lastUsedMs = System.currentTimeMillis()
+            if (!connectionClose && dohPool.size < 4) {
+                dohPool.offerFirst(conn)
+            } else {
+                conn.closeQuietly()
+            }
+            return body
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    private fun readHttpLine(input: InputStream): String? {
+        val buf = ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (buf.size() == 0) null else buf.toString(Charsets.ISO_8859_1.name())
+            if (b == '\n'.code) {
+                val raw = buf.toByteArray()
+                val len = if (raw.isNotEmpty() && raw[raw.size - 1] == '\r'.code.toByte()) raw.size - 1 else raw.size
+                return String(raw, 0, len, Charsets.ISO_8859_1)
+            }
+            if (buf.size() < 8192) buf.write(b)
+        }
+    }
+
+    private fun readChunkedBody(input: InputStream): ByteArray? {
+        val out = ByteArrayOutputStream(512)
+        val din = DataInputStream(input)
+        while (true) {
+            val sizeLine = readHttpLine(input) ?: return null
+            val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: return null
+            if (chunkSize == 0) {
+                while (true) {
+                    val trailer = readHttpLine(input) ?: break
+                    if (trailer.isEmpty()) break
+                }
+                return out.toByteArray()
+            }
+            if (chunkSize < 0 || chunkSize > 16_384) return null
+            val chunk = ByteArray(chunkSize)
+            din.readFully(chunk)
+            out.write(chunk)
+            readHttpLine(input)
+        }
+    }
+
+    private fun copyStreamFast(
         input: InputStream,
         output: OutputStream,
         bufSize: Int,
@@ -763,8 +909,10 @@ class LocalSocks5Server(
                 val read = input.read(buffer)
                 if (read <= 0) break
                 output.write(buffer, 0, read)
-                output.flush()
                 onBytes(read.toLong())
+                if (input.available() <= 0) {
+                    output.flush()
+                }
             }
         } catch (_: EOFException) {
         } catch (_: IOException) {
