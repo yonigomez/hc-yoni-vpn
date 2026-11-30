@@ -2,6 +2,9 @@ package com.hcyoni.vpn.data
 
 import android.content.Context
 import com.hcyoni.vpn.model.VpnConfig
+import org.json.JSONArray
+import java.io.File
+import java.io.FileOutputStream
 
 object ConfigStore {
     private const val PREFS_NAME = "hc_yoni_prefs"
@@ -13,93 +16,214 @@ object ConfigStore {
     private const val KEY_ACTIVE_THEME = "active_theme_id"
     private const val KEY_SEEN_NOTICES = "seen_notice_ids"
 
+    private const val FILE_ACTIVE_CONFIG = "active_config.json"
+    private const val FILE_LAST_CONNECTED = "vpn_last_connected.flag"
+    private const val FILE_SEEN_NOTICES = "seen_notices.json"
+
+    private val fileLock = Any()
+
     fun saveConfig(context: Context, config: VpnConfig) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_CONFIG_JSON, config.toJson(includeSecrets = true))
-            .apply()
+        val ctx = context.applicationContext
+        val json = config.toJson(includeSecrets = true)
+        writeFileAtomic(File(ctx.filesDir, FILE_ACTIVE_CONFIG), json)
+
+        // Respaldo sincronizado para compatibilidad con arranque
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PANEL_URL)
+                .putString(KEY_CONFIG_JSON, json)
+                .commit()
+        } catch (_: Exception) {
+        }
     }
 
     fun loadConfig(context: Context): VpnConfig {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_CONFIG_JSON, null) ?: return VpnConfig()
+        val ctx = context.applicationContext
+        val file = File(ctx.filesDir, FILE_ACTIVE_CONFIG)
+        val rawFromFile = readFileText(file)
+        if (!rawFromFile.isNullOrBlank()) {
+            return try {
+                VpnConfig.fromJson(rawFromFile)
+            } catch (_: Exception) {
+                VpnConfig()
+            }
+        }
+
+        // Migración única desde SharedPreferences antiguo
+        val legacyRaw = try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CONFIG_JSON, null)
+        } catch (_: Exception) {
+            null
+        } ?: return VpnConfig()
+
         return try {
-            VpnConfig.fromJson(raw)
+            val parsed = VpnConfig.fromJson(legacyRaw)
+            writeFileAtomic(file, parsed.toJson(includeSecrets = true))
+            parsed
         } catch (_: Exception) {
             VpnConfig()
         }
     }
 
     fun setLastConnected(context: Context, connected: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_WAS_CONNECTED, connected)
-            .apply()
+        val ctx = context.applicationContext
+        writeFileAtomic(File(ctx.filesDir, FILE_LAST_CONNECTED), if (connected) "1" else "0")
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_WAS_CONNECTED, connected)
+                .commit()
+        } catch (_: Exception) {
+        }
     }
 
     fun wasLastConnected(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_WAS_CONNECTED, false)
+        val ctx = context.applicationContext
+        val file = File(ctx.filesDir, FILE_LAST_CONNECTED)
+        val raw = readFileText(file)?.trim()
+        if (raw == "1") return true
+        if (raw == "0") return false
+
+        return try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_WAS_CONNECTED, false)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun saveLastCreatorBanner(context: Context, bannerText: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LAST_CREATOR_BANNER, bannerText)
             .apply()
     }
 
     fun loadLastCreatorBanner(context: Context): String {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_LAST_CREATOR_BANNER, "").orEmpty()
     }
 
     fun saveLastCreatorTag(context: Context, tag: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LAST_CREATOR_TAG, tag)
             .apply()
     }
 
     fun loadLastCreatorTag(context: Context): String {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_LAST_CREATOR_TAG, "").orEmpty()
     }
 
+    /**
+     * Se mantiene temporalmente por compatibilidad hasta la Parte 3,
+     * pero nunca guarda ni expone la URL real del Panel al usuario.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun savePanelUrl(context: Context, url: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_PANEL_URL, url.trim().trimEnd('/'))
-            .apply()
+        try {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PANEL_URL)
+                .apply()
+        } catch (_: Exception) {
+        }
     }
 
     fun loadPanelUrl(context: Context): String {
-        val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_PANEL_URL, "").orEmpty().trim()
-        return saved.ifBlank { PanelRepository.DEFAULT_PANEL_URL }
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.contains(KEY_PANEL_URL)) {
+                prefs.edit().remove(KEY_PANEL_URL).apply()
+            }
+        } catch (_: Exception) {
+        }
+        return ""
     }
 
     fun saveActiveThemeId(context: Context, themeId: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ACTIVE_THEME, themeId)
             .apply()
     }
 
     fun loadActiveThemeId(context: Context): String {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_ACTIVE_THEME, "cyber_neon") ?: "cyber_neon"
     }
 
     fun getSeenNoticeIds(context: Context): Set<String> {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getStringSet(KEY_SEEN_NOTICES, emptySet()) ?: emptySet()
+        val ctx = context.applicationContext
+        val file = File(ctx.filesDir, FILE_SEEN_NOTICES)
+        val raw = readFileText(file)
+        if (!raw.isNullOrBlank()) {
+            return try {
+                val arr = JSONArray(raw)
+                val out = HashSet<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i, "").trim()
+                    if (id.isNotEmpty()) out.add(id)
+                }
+                out
+            } catch (_: Exception) {
+                emptySet()
+            }
+        }
+
+        val legacy = try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_SEEN_NOTICES, emptySet()) ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        return HashSet(legacy)
     }
 
     fun markNoticeSeen(context: Context, id: String) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val updated = (prefs.getStringSet(KEY_SEEN_NOTICES, emptySet()) ?: emptySet()).toMutableSet()
-        updated.add(id)
-        prefs.edit().putStringSet(KEY_SEEN_NOTICES, updated).apply()
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return
+        val ctx = context.applicationContext
+        val current = getSeenNoticeIds(ctx).toMutableSet()
+        if (current.add(cleanId)) {
+            val arr = JSONArray()
+            current.forEach { arr.put(it) }
+            writeFileAtomic(File(ctx.filesDir, FILE_SEEN_NOTICES), arr.toString())
+        }
+    }
+
+    private fun writeFileAtomic(target: File, content: String) {
+        synchronized(fileLock) {
+            try {
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, "${target.name}.tmp")
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(content.toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    try {
+                        fos.fd.sync()
+                    } catch (_: Exception) {
+                    }
+                }
+                if (!tmp.renameTo(target)) {
+                    target.writeText(content, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun readFileText(target: File): String? {
+        synchronized(fileLock) {
+            return try {
+                if (target.exists()) target.readText(Charsets.UTF_8) else null
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }
