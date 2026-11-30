@@ -16,6 +16,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 object VpnStateBus {
     const val ACTION_IPC_UPDATE = "com.hcyoni.vpn.ACTION_IPC_UPDATE"
@@ -24,6 +26,8 @@ object VpnStateBus {
     private const val MAX_LOGS = 200
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
     private val diskLock = Any()
+    private val logIoExecutor = Executors.newSingleThreadExecutor()
+    private val logWriteQueued = AtomicBoolean(false)
 
     @Volatile
     private var appContext: Context? = null
@@ -44,6 +48,12 @@ object VpnStateBus {
 
     private val _serverBanner = MutableStateFlow<String?>(null)
     val serverBanner: StateFlow<String?> = _serverBanner.asStateFlow()
+
+    private val _connectedServerId = MutableStateFlow("")
+    val connectedServerId: StateFlow<String> = _connectedServerId.asStateFlow()
+
+    private val _connectedProfileName = MutableStateFlow("")
+    val connectedProfileName: StateFlow<String> = _connectedProfileName.asStateFlow()
 
     fun initAsService(context: Context) {
         appContext = context.applicationContext
@@ -76,9 +86,21 @@ object VpnStateBus {
         }
     }
 
+    fun updateConnectionMeta(serverId: String, profileName: String) {
+        _connectedServerId.value = serverId
+        _connectedProfileName.value = profileName
+        if (isServiceHost) {
+            persistStateSnapshotAndNotify(logsChanged = false, sendBroadcast = true)
+        }
+    }
+
     fun updateState(newState: VpnState, message: String) {
         _state.value = newState
         _statusMessage.value = message
+        if (newState == VpnState.DISCONNECTED || newState == VpnState.ERROR) {
+            _connectedServerId.value = ""
+            _connectedProfileName.value = ""
+        }
         if (isServiceHost) {
             persistStateSnapshotAndNotify(logsChanged = false, sendBroadcast = true)
         }
@@ -129,10 +151,25 @@ object VpnStateBus {
         }
         _logs.value = updated
         if (isServiceHost) {
-            persistLogsSnapshot()
+            scheduleAsyncLogFlush()
+        }
+    }
+
+    private fun scheduleAsyncLogFlush() {
+        if (!logWriteQueued.compareAndSet(false, true)) return
+        logIoExecutor.execute {
+            try {
+                // Pequeña ventana para agrupar ráfagas sin trabar el túnel
+                Thread.sleep(60)
+            } catch (_: InterruptedException) {
+            }
+            logWriteQueued.set(false)
+            val snapshot = synchronized(this@VpnStateBus) { _logs.value.toList() }
+            persistLogsSnapshot(snapshot)
             val ctx = appContext
-            val send = ctx == null || isUiVisible(ctx)
-            persistStateSnapshotAndNotify(logsChanged = true, sendBroadcast = send)
+            if (ctx == null || isUiVisible(ctx)) {
+                sendIpcBroadcast(logsChanged = true)
+            }
         }
     }
 
@@ -181,11 +218,15 @@ object VpnStateBus {
                 _state.value = VpnState.DISCONNECTED
                 _statusMessage.value = "Desconectado"
                 _stats.value = TrafficStats()
+                _connectedServerId.value = ""
+                _connectedProfileName.value = ""
                 return
             }
 
             _state.value = st
             _statusMessage.value = msg
+            _connectedServerId.value = obj.optString("serverId", "")
+            _connectedProfileName.value = obj.optString("profileName", "")
             _stats.value = TrafficStats(
                 txBytes = obj.optLong("txBytes", 0L),
                 rxBytes = obj.optLong("rxBytes", 0L),
@@ -238,11 +279,15 @@ object VpnStateBus {
         val st = _state.value
         val msg = _statusMessage.value
         val s = _stats.value
+        val srvId = _connectedServerId.value
+        val srvName = _connectedProfileName.value
 
         val obj = JSONObject().apply {
             put("pid", Process.myPid())
             put("state", st.name)
             put("message", msg)
+            put("serverId", srvId)
+            put("profileName", srvName)
             put("txBytes", s.txBytes)
             put("rxBytes", s.rxBytes)
             put("txRateBps", s.txRateBps)
@@ -257,28 +302,33 @@ object VpnStateBus {
                 tmp.writeText(obj.toString(), Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
                     target.writeText(obj.toString(), Charsets.UTF_8)
+                    tmp.delete()
                 }
             } catch (_: Exception) {
             }
         }
 
         if (sendBroadcast) {
-            try {
-                val intent = Intent(ACTION_IPC_UPDATE).apply {
-                    setPackage(ctx.packageName)
-                    putExtra(EXTRA_LOGS_CHANGED, logsChanged)
-                }
-                ctx.sendBroadcast(intent)
-            } catch (_: Exception) {
-            }
+            sendIpcBroadcast(logsChanged)
         }
     }
 
-    private fun persistLogsSnapshot() {
+    private fun sendIpcBroadcast(logsChanged: Boolean) {
         val ctx = appContext ?: return
-        val current = _logs.value
+        try {
+            val intent = Intent(ACTION_IPC_UPDATE).apply {
+                setPackage(ctx.packageName)
+                putExtra(EXTRA_LOGS_CHANGED, logsChanged)
+            }
+            ctx.sendBroadcast(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistLogsSnapshot(entries: List<LogEntry>) {
+        val ctx = appContext ?: return
         val arr = JSONArray()
-        for (e in current) {
+        for (e in entries) {
             val o = JSONObject().apply {
                 put("ts", e.timestamp)
                 put("tag", e.tag)
@@ -295,6 +345,7 @@ object VpnStateBus {
                 tmp.writeText(arr.toString(), Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
                     target.writeText(arr.toString(), Charsets.UTF_8)
+                    tmp.delete()
                 }
             } catch (_: Exception) {
             }
