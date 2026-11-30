@@ -48,6 +48,7 @@ import com.hcyoni.vpn.BuildConfig
 import com.hcyoni.vpn.R
 import com.hcyoni.vpn.data.ConfigStore
 import com.hcyoni.vpn.data.PanelRepository
+import com.hcyoni.vpn.data.PanelSyncWorker
 import com.hcyoni.vpn.data.VpnStateBus
 import com.hcyoni.vpn.databinding.ActivityMainBinding
 import com.hcyoni.vpn.databinding.PageBannerBinding
@@ -62,6 +63,7 @@ import com.hcyoni.vpn.model.TrafficStats
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.model.VpnState
 import com.hcyoni.vpn.util.BatteryAndSystemHelper
+import com.hcyoni.vpn.util.PanelNotificationHelper
 import com.hcyoni.vpn.util.SecurityAndDeviceHelper
 import com.hcyoni.vpn.vpn.HcYoniVpnService
 import kotlinx.coroutines.Dispatchers
@@ -119,7 +121,10 @@ class MainActivity : AppCompatActivity() {
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ ->
+    ) { granted ->
+        if (granted) {
+            PanelNotificationHelper.dispatchSystemNoticesIfNeeded(this, panelData.notices)
+        }
         prepareAndStartVpn()
     }
 
@@ -158,6 +163,9 @@ class MainActivity : AppCompatActivity() {
 
         VpnStateBus.attachUiContext(this)
         VpnStateBus.syncFromDisk(this, onlyLogs = false)
+
+        PanelNotificationHelper.ensureChannel(this)
+        PanelSyncWorker.schedulePeriodicSync(this)
 
         myHwid = SecurityAndDeviceHelper.getDeviceHwid(this)
         SaveAndDialogsHelper.configureBannerWebView(bannerBinding.webBannerPage, this)
@@ -440,7 +448,9 @@ class MainActivity : AppCompatActivity() {
             }
             if (fresh != null) {
                 panelData = fresh
+                PanelRepository.applyPanelDefaultThemeIfNew(this@MainActivity, fresh)
                 applySavedTheme()
+                PanelNotificationHelper.dispatchSystemNoticesIfNeeded(this@MainActivity, fresh.notices)
 
                 val current = if (activeConfig.usePanelMode) activeConfig else collectConfigFromUi()
                 if (current.usePanelMode) {
@@ -503,6 +513,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(incoming: Intent?) {
+        if (incoming?.getBooleanExtra(PanelNotificationHelper.EXTRA_OPEN_NOTICES, false) == true) {
+            incoming.removeExtra(PanelNotificationHelper.EXTRA_OPEN_NOTICES)
+            PanelUiHelper.showNoticesListDialog(this, "📢 Avisos del Panel", panelData.notices)
+            return
+        }
+
         val action = incoming?.action ?: return
         val uri: Uri? = when (action) {
             Intent.ACTION_VIEW -> incoming.data
