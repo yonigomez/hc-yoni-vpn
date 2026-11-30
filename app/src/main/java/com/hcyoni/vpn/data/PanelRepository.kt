@@ -1,8 +1,10 @@
 package com.hcyoni.vpn.data
 
 import android.content.Context
+import com.hcyoni.vpn.model.PanelServerItem
 import com.hcyoni.vpn.model.PanelSyncResponse
 import com.hcyoni.vpn.model.PanelTheme
+import com.hcyoni.vpn.model.VpnConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -10,8 +12,19 @@ import java.net.URL
 
 object PanelRepository {
 
-    const val DEFAULT_PANEL_URL = "http://142.249.120.240:8090"
+    // =========================================================================
+    // CONFIGURACIÓN PRIVADA DEL PANEL (Editable únicamente desde GitHub)
+    // Nunca se muestra en Ajustes, registros ni mensajes al usuario.
+    // =========================================================================
+    private const val PANEL_USE_HTTPS = false
+    private const val PANEL_HOST = "142.249.120.240"
+    private const val PANEL_PORT = 8090
+
+    // Mantenido vacío por compatibilidad temporal hasta la Parte 3
+    const val DEFAULT_PANEL_URL = ""
+
     private const val CACHE_FILE = "panel_sync_cache.json"
+    private val cacheLock = Any()
 
     val BUILTIN_THEMES: List<PanelTheme> = listOf(
         PanelTheme(
@@ -71,6 +84,13 @@ object PanelRepository {
         )
     )
 
+    private fun buildPanelBaseUrl(): String {
+        val scheme = if (PANEL_USE_HTTPS) "https" else "http"
+        val defaultPort = if (PANEL_USE_HTTPS) 443 else 80
+        val portSuffix = if (PANEL_PORT == defaultPort) "" else ":$PANEL_PORT"
+        return "$scheme://$PANEL_HOST$portSuffix"
+    }
+
     fun getAllThemes(panelResponse: PanelSyncResponse): List<PanelTheme> {
         val merged = LinkedHashMap<String, PanelTheme>()
         BUILTIN_THEMES.forEach { merged[it.id] = it }
@@ -83,18 +103,18 @@ object PanelRepository {
             ?: BUILTIN_THEMES.first()
     }
 
-    fun syncFromPanel(context: Context, baseUrl: String): PanelSyncResponse? {
-        val cleanBase = baseUrl.trim().trimEnd('/')
-        if (cleanBase.isBlank()) return null
-
-        val endpoint = "$cleanBase/api/public/app-sync"
+    @Suppress("UNUSED_PARAMETER")
+    fun syncFromPanel(context: Context, baseUrl: String = ""): PanelSyncResponse? {
+        val endpoint = "${buildPanelBaseUrl()}/api/public/app-sync"
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3_000
-                readTimeout = 4_000
+                connectTimeout = 3_500
+                readTimeout = 4_500
+                useCaches = false
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", "HC-YONI-Android")
             }
             if (conn.responseCode in 200..299) {
@@ -116,19 +136,52 @@ object PanelRepository {
     }
 
     fun loadCached(context: Context): PanelSyncResponse {
-        val file = File(context.filesDir, CACHE_FILE)
-        if (!file.exists()) return PanelSyncResponse()
+        val file = File(context.applicationContext.filesDir, CACHE_FILE)
+        val raw = synchronized(cacheLock) {
+            try {
+                if (file.exists()) file.readText(Charsets.UTF_8) else null
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return PanelSyncResponse()
+
         return try {
-            PanelSyncResponse.fromJson(file.readText(Charsets.UTF_8))
+            PanelSyncResponse.fromJson(raw)
         } catch (_: Exception) {
             PanelSyncResponse()
         }
     }
 
+    fun resolveActivePanelServer(current: VpnConfig, panel: PanelSyncResponse): VpnConfig {
+        if (!current.usePanelMode || current.selectedPanelServerId.isBlank()) return current
+        val latest = panel.servers.firstOrNull { it.id == current.selectedPanelServerId } ?: return current
+        return latest.toVpnConfig(current).copy(
+            usePanelMode = true,
+            selectedPanelServerId = latest.id
+        )
+    }
+
+    fun hasServerChanged(current: VpnConfig, latest: PanelServerItem): Boolean {
+        val refreshed = latest.toVpnConfig(current).copy(
+            usePanelMode = true,
+            selectedPanelServerId = latest.id
+        )
+        return refreshed != current
+    }
+
     private fun saveCache(context: Context, rawJson: String) {
-        try {
-            File(context.filesDir, CACHE_FILE).writeText(rawJson, Charsets.UTF_8)
-        } catch (_: Exception) {
+        val dir = context.applicationContext.filesDir
+        val target = File(dir, CACHE_FILE)
+        synchronized(cacheLock) {
+            try {
+                val tmp = File(dir, "$CACHE_FILE.tmp")
+                tmp.writeText(rawJson, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(rawJson, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -137,7 +190,7 @@ object PanelRepository {
         downloadUrl: String,
         onProgress: (Int) -> Unit
     ): File {
-        val dir = File(context.filesDir, "updates").apply { mkdirs() }
+        val dir = File(context.applicationContext.filesDir, "updates").apply { mkdirs() }
         val outFile = File(dir, "hc-yoni-update.apk")
         var conn: HttpURLConnection? = null
         try {
@@ -148,7 +201,7 @@ object PanelRepository {
                 readTimeout = 20_000
             }
             if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Servidor devolvió código ${conn.responseCode}")
+                throw IllegalStateException("Error de descarga (${conn.responseCode})")
             }
             val total = conn.contentLengthLong.coerceAtLeast(1L)
             var downloaded = 0L
