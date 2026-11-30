@@ -3,7 +3,10 @@ package com.hcyoni.vpn.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -13,10 +16,13 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
@@ -42,11 +48,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 object PanelUiHelper {
+
+    private val iconCache = ConcurrentHashMap<String, Bitmap>()
+    private val iconExecutor = Executors.newFixedThreadPool(3)
 
     fun populateServerList(
         context: Context,
@@ -68,6 +81,8 @@ object PanelUiHelper {
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isFocusable = true
+                isClickable = true
                 val pH = (12 * density).toInt()
                 val pV = (11 * density).toInt()
                 setPadding(pH, pV, pH, pV)
@@ -80,7 +95,17 @@ object PanelUiHelper {
                 background = GradientDrawable().apply {
                     cornerRadius = 14f * density
                     setColor(if (isSelected) Color.parseColor("#132544") else Color.parseColor("#0A1120"))
-                    setStroke((if (isSelected) 1.5f else 1f).let { (it * density).toInt() }, if (isSelected) cyan else stroke)
+                    setStroke(
+                        ((if (isSelected) 1.5f else 1f) * density).toInt(),
+                        if (isSelected) cyan else stroke
+                    )
+                }
+            }
+
+            val iconSize = (44 * density).toInt()
+            val iconHolder = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                    marginEnd = (12 * density).toInt()
                 }
             }
 
@@ -88,10 +113,32 @@ object PanelUiHelper {
                 text = srv.icon.ifBlank { "🚀" }
                 textSize = 24f
                 gravity = Gravity.CENTER
-                val size = (42 * density).toInt()
-                layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                    marginEnd = (12 * density).toInt()
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            val ivIcon = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                visibility = View.GONE
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, 10f * density)
+                    }
                 }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            iconHolder.addView(tvIcon)
+            iconHolder.addView(ivIcon)
+
+            if (srv.iconUrl.isNotBlank()) {
+                loadServerIconAsync(srv.iconUrl, ivIcon, tvIcon)
             }
 
             val col = LinearLayout(context).apply {
@@ -144,11 +191,69 @@ object PanelUiHelper {
                 setPadding((8 * density).toInt(), 0, 0, 0)
             }
 
-            card.addView(tvIcon)
+            card.addView(iconHolder)
             card.addView(col)
             card.addView(tvCheck)
             card.setOnClickListener { onServerSelected(srv) }
             container.addView(card)
+        }
+    }
+
+    private fun loadServerIconAsync(
+        url: String,
+        ivIcon: ImageView,
+        tvFallback: TextView
+    ) {
+        val cached = iconCache[url]
+        if (cached != null && !cached.isRecycled) {
+            ivIcon.setImageBitmap(cached)
+            ivIcon.visibility = View.VISIBLE
+            tvFallback.visibility = View.GONE
+            return
+        }
+
+        ivIcon.tag = url
+        iconExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5_000
+                    readTimeout = 6_000
+                    instanceFollowRedirects = true
+                }
+                if (conn.responseCode in 200..299) {
+                    val rawBytes = conn.inputStream.readBytes()
+                    if (rawBytes.isNotEmpty() && rawBytes.size <= 2_097_152) {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+
+                        var sample = 1
+                        while ((bounds.outWidth / sample) > 220 || (bounds.outHeight / sample) > 220) {
+                            sample *= 2
+                        }
+
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                        if (bmp != null) {
+                            if (iconCache.size > 60) iconCache.clear()
+                            iconCache[url] = bmp
+                            ivIcon.post {
+                                if (ivIcon.tag == url) {
+                                    ivIcon.setImageBitmap(bmp)
+                                    ivIcon.visibility = View.VISIBLE
+                                    tvFallback.visibility = View.GONE
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -173,7 +278,12 @@ object PanelUiHelper {
                 val row = (convertView as? LinearLayout) ?: LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding((14 * density).toInt(), (12 * density).toInt(), (14 * density).toInt(), (12 * density).toInt())
+                    setPadding(
+                        (14 * density).toInt(),
+                        (12 * density).toInt(),
+                        (14 * density).toInt(),
+                        (12 * density).toInt()
+                    )
 
                     val swatch = View(context).apply {
                         id = android.R.id.icon
@@ -234,18 +344,18 @@ object PanelUiHelper {
     fun showUnreadNoticesIfAny(context: Context, notices: List<PanelNotice>) {
         if (notices.isEmpty()) return
         val seen = ConfigStore.getSeenNoticeIds(context)
-        val unread = notices.filter { !seen.contains(it.id) }
+        val unread = notices.filter { !seen.contains(it.id) && it.deliveryMode != "system" }
         if (unread.isEmpty()) return
 
         unread.forEach { ConfigStore.markNoticeSeen(context, it.id) }
-        showNoticesListDialog(context, "📢 Avisos Importantes del Panel", unread)
+        showNoticesListDialog(context, "📢 Avisos Importantes", unread)
     }
 
     fun showNoticesListDialog(context: Context, title: String, notices: List<PanelNotice>) {
         if (notices.isEmpty()) {
             MaterialAlertDialogBuilder(context)
                 .setTitle(title)
-                .setMessage("No hay avisos publicados desde el Panel en este momento.")
+                .setMessage("No hay avisos nuevos en este momento.")
                 .setPositiveButton("Cerrar", null)
                 .show()
             return
@@ -261,7 +371,12 @@ object PanelUiHelper {
         for (n in notices) {
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+                setPadding(
+                    (12 * density).toInt(),
+                    (10 * density).toInt(),
+                    (12 * density).toInt(),
+                    (10 * density).toInt()
+                )
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -288,11 +403,12 @@ object PanelUiHelper {
             card.addView(tvHead)
             card.addView(tvBody)
 
-            if (n.linkUrl.startsWith("http")) {
+            if (n.linkUrl.startsWith("http", ignoreCase = true)) {
                 val tvLink = TextView(context).apply {
                     text = "➜ Abrir enlace"
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
+                    isFocusable = true
                     setPadding(0, (6 * density).toInt(), 0, 0)
                     setTextColor(ContextCompat.getColor(context, R.color.accent_green))
                     setOnClickListener {
@@ -318,10 +434,10 @@ object PanelUiHelper {
     @SuppressLint("SetJavaScriptEnabled")
     fun showStoreDialog(context: Context, storeUrl: String) {
         val cleanUrl = storeUrl.trim()
-        if (!cleanUrl.startsWith("http")) {
+        if (!cleanUrl.startsWith("http", ignoreCase = true)) {
             MaterialAlertDialogBuilder(context)
                 .setTitle("Tienda HC YONI")
-                .setMessage("La URL de la tienda todavía no está configurada en el Panel.")
+                .setMessage("La tienda todavía no está disponible en este momento.")
                 .setPositiveButton("Cerrar", null)
                 .show()
             return
@@ -339,7 +455,8 @@ object PanelUiHelper {
                     val uri = request?.url ?: return false
                     val urlStr = uri.toString().lowercase(Locale.US)
                     if (urlStr.contains("wa.me") || urlStr.contains("whatsapp") ||
-                        urlStr.contains("mercadopago") || urlStr.startsWith("tg:")
+                        urlStr.contains("mercadopago") || urlStr.startsWith("tg:") ||
+                        urlStr.startsWith("mailto:") || urlStr.startsWith("tel:")
                     ) {
                         try {
                             context.startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -432,11 +549,11 @@ object PanelUiHelper {
                 }
                 progDlg.dismiss()
                 installApkFile(activity, apkFile, update.downloadUrl)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 progDlg.dismiss()
                 Toast.makeText(
                     activity,
-                    "Error al descargar (${e.message}). Abriendo navegador...",
+                    "No se pudo completar la descarga directa. Abriendo navegador...",
                     Toast.LENGTH_LONG
                 ).show()
                 try {
@@ -449,7 +566,11 @@ object PanelUiHelper {
 
     private fun installApkFile(context: Context, apkFile: File, fallbackUrl: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(context, "Activa 'Permitir instalar apps' y vuelve a tocar Instalar", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                context,
+                "Activa 'Permitir instalar apps' y vuelve a tocar Instalar",
+                Toast.LENGTH_LONG
+            ).show()
             try {
                 context.startActivity(
                     Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
