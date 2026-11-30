@@ -45,8 +45,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -149,7 +151,7 @@ object PanelUiHelper {
             iconHolder.addView(ivIcon)
 
             if (srv.iconUrl.isNotBlank()) {
-                loadServerIconAsync(srv.iconUrl, ivIcon, tvIcon)
+                loadServerIconAsync(context.applicationContext, srv.iconUrl, ivIcon, tvIcon)
             }
 
             val col = LinearLayout(context).apply {
@@ -211,6 +213,7 @@ object PanelUiHelper {
     }
 
     private fun loadServerIconAsync(
+        appContext: Context,
         url: String,
         ivIcon: ImageView,
         tvFallback: TextView
@@ -225,6 +228,30 @@ object PanelUiHelper {
 
         ivIcon.tag = url
         iconExecutor.execute {
+            val cacheDir = File(appContext.filesDir, "icon_cache").apply { mkdirs() }
+            val diskFile = File(cacheDir, urlCacheKey(url))
+
+            // 1. Intentar leer desde caché en disco (funciona offline / sin saldo)
+            if (diskFile.exists() && diskFile.length() in 64..2_097_152) {
+                try {
+                    val diskBytes = diskFile.readBytes()
+                    val bmp = decodeDownsampledBitmap(diskBytes)
+                    if (bmp != null) {
+                        putIconInRam(url, bmp)
+                        ivIcon.post {
+                            if (ivIcon.tag == url) {
+                                ivIcon.setImageBitmap(bmp)
+                                ivIcon.visibility = View.VISIBLE
+                                tvFallback.visibility = View.GONE
+                            }
+                        }
+                        return@execute
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            // 2. Descargar desde red (Wi-Fi o túnel VPN en 4G) y persistir en disco
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -235,19 +262,10 @@ object PanelUiHelper {
                 if (conn.responseCode in 200..299) {
                     val rawBytes = conn.inputStream.readBytes()
                     if (rawBytes.isNotEmpty() && rawBytes.size <= 2_097_152) {
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-
-                        var sample = 1
-                        while ((bounds.outWidth / sample) > 220 || (bounds.outHeight / sample) > 220) {
-                            sample *= 2
-                        }
-
-                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                        val bmp = decodeDownsampledBitmap(rawBytes)
                         if (bmp != null) {
-                            if (iconCache.size > 60) iconCache.clear()
-                            iconCache[url] = bmp
+                            saveIconToDisk(cacheDir, diskFile, rawBytes)
+                            putIconInRam(url, bmp)
                             ivIcon.post {
                                 if (ivIcon.tag == url) {
                                     ivIcon.setImageBitmap(bmp)
@@ -266,6 +284,45 @@ object PanelUiHelper {
                 }
             }
         }
+    }
+
+    private fun decodeDownsampledBitmap(rawBytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while ((bounds.outWidth / sample) > 220 || (bounds.outHeight / sample) > 220) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+    }
+
+    private fun putIconInRam(url: String, bmp: Bitmap) {
+        if (iconCache.size > 60) iconCache.clear()
+        iconCache[url] = bmp
+    }
+
+    private fun saveIconToDisk(cacheDir: File, target: File, bytes: ByteArray) {
+        try {
+            val files = cacheDir.listFiles()
+            if (files != null && files.size > 60) {
+                files.sortedBy { it.lastModified() }.take(20).forEach { it.delete() }
+            }
+            val tmp = File(cacheDir, "${target.name}.tmp")
+            FileOutputStream(tmp).use { it.write(bytes) }
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun urlCacheKey(url: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(28) + ".img"
     }
 
     fun showThemePickerDialog(
