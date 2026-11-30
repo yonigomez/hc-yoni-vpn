@@ -93,6 +93,7 @@ class MainActivity : AppCompatActivity() {
     private var showingBannerTab = false
     private var syncedDuringCurrentVpn = false
     private var lastPanelSyncMs = 0L
+    private var promptedAutoOptimizerThisSession = false
 
     private var pendingExportConfig: VpnConfig? = null
     private var pendingExportPassword: String = ""
@@ -175,10 +176,7 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
 
         PanelUiHelper.checkAndShowUpdateDialog(this, panelData.appUpdate)
-        if (panelData.appUpdate == null ||
-            panelData.appUpdate!!.versionCode <= BuildConfig.VERSION_CODE ||
-            !panelData.appUpdate!!.mandatory
-        ) {
+        if (!hasMandatoryUpdate()) {
             PanelUiHelper.showUnreadNoticesIfAny(this, panelData.notices)
         }
 
@@ -227,13 +225,63 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val ok = BatteryAndSystemHelper.isIgnoringBatteryOptimizations(this)
-        binding.btnDrawerBattery.text = if (ok) "No Suspender App (Activo)" else "No Suspender App (Activar)"
+        updateDeviceOptimizerButtonLabel()
+
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
+        if (profile.isBackgroundRestricted && !promptedAutoOptimizerThisSession && !hasMandatoryUpdate()) {
+            promptedAutoOptimizerThisSession = true
+            SaveAndDialogsHelper.showAutoOptimizationSuggestionDialog(
+                this,
+                "El sistema marcó a HC YONI como restringida en segundo plano y puede cortarse."
+            ) {
+                SaveAndDialogsHelper.showBatteryProtectionDialog(this)
+            }
+        }
     }
 
     override fun onDestroy() {
         bannerBinding.webBannerPage.stopLoading()
         super.onDestroy()
+    }
+
+    private fun hasMandatoryUpdate(): Boolean {
+        val upd = panelData.appUpdate ?: return false
+        return upd.mandatory && upd.versionCode > BuildConfig.VERSION_CODE && upd.downloadUrl.isNotBlank()
+    }
+
+    private fun updateDeviceOptimizerButtonLabel() {
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
+        val shortLabel = BatteryAndSystemHelper.getShortBrandLabel(this)
+        binding.btnDrawerBattery.text = if (!profile.needsAttention) {
+            "✅ Optimizado ($shortLabel)"
+        } else {
+            "⚠️ Optimizar para $shortLabel"
+        }
+    }
+
+    private fun maybeSuggestOptimizationOnInstability(state: VpnState, message: String) {
+        if (promptedAutoOptimizerThisSession || hasMandatoryUpdate()) return
+        if (state != VpnState.ERROR && state != VpnState.RECONNECTING) return
+
+        val isAccountOrConfigIssue = message.contains("vencid", ignoreCase = true) ||
+            message.contains("HWID", ignoreCase = true) ||
+            message.contains("Configura", ignoreCase = true) ||
+            message.contains("Usuario", ignoreCase = true) ||
+            message.contains("contraseña", ignoreCase = true) ||
+            message.contains("Root", ignoreCase = true) ||
+            message.contains("Datos Móviles", ignoreCase = true)
+        if (isAccountOrConfigIssue) return
+
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
+        if (!profile.needsAttention) return
+
+        promptedAutoOptimizerThisSession = true
+        SaveAndDialogsHelper.showAutoOptimizationSuggestionDialog(
+            this,
+            "Si notas cortes, lentitud o problemas al mantener la conexión, optimiza los permisos de batería para tu equipo."
+        ) {
+            SaveAndDialogsHelper.showBatteryProtectionDialog(this)
+        }
     }
 
     private fun applySavedTheme() {
@@ -320,10 +368,7 @@ class MainActivity : AppCompatActivity() {
 
                 if (!silent) showMsg("Actualizado (${fresh.servers.size} servidores disponibles)")
                 PanelUiHelper.checkAndShowUpdateDialog(this@MainActivity, fresh.appUpdate)
-                if (fresh.appUpdate == null ||
-                    fresh.appUpdate.versionCode <= BuildConfig.VERSION_CODE ||
-                    !fresh.appUpdate.mandatory
-                ) {
+                if (!hasMandatoryUpdate()) {
                     PanelUiHelper.showUnreadNoticesIfAny(this@MainActivity, fresh.notices)
                 }
             } else if (!silent) {
@@ -1085,7 +1130,9 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     VpnStateBus.state.collect { st ->
-                        drawState(st, VpnStateBus.statusMessage.value)
+                        val msg = VpnStateBus.statusMessage.value
+                        drawState(st, msg)
+                        maybeSuggestOptimizationOnInstability(st, msg)
                         if (st == VpnState.CONNECTED && !syncedDuringCurrentVpn) {
                             syncedDuringCurrentVpn = true
                             delay(2_000)
@@ -1111,7 +1158,6 @@ class MainActivity : AppCompatActivity() {
                 launch { VpnStateBus.stats.collect { drawStats(it) } }
                 launch { VpnStateBus.logs.collect { drawLogs(it) } }
                 launch {
-                    // Actualización silenciosa periódica mientras la app está abierta
                     while (isActive) {
                         delay(180_000L)
                         refreshPanelDataFromNetwork(silent = true)
