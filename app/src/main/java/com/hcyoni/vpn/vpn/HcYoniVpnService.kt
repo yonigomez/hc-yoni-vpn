@@ -119,7 +119,6 @@ class HcYoniVpnService : VpnService() {
             return START_STICKY
         }
 
-        // Sincronizar config si vino adjunta en el Intent
         intent?.getStringExtra(EXTRA_CONFIG_JSON)?.takeIf { it.isNotBlank() }?.let { raw ->
             try {
                 ConfigStore.saveConfig(this, VpnConfig.fromJson(raw))
@@ -359,8 +358,8 @@ class HcYoniVpnService : VpnService() {
             try {
                 socket.tcpNoDelay = true
                 socket.trafficClass = 0x10
-                socket.sendBufferSize = 65_536
-                socket.receiveBufferSize = 131_584
+                socket.sendBufferSize = 131_072
+                socket.receiveBufferSize = 262_144
             } catch (_: Exception) {
             }
             try {
@@ -376,10 +375,11 @@ class HcYoniVpnService : VpnService() {
             sessionProvider = { sshManager.session },
             dnsPrimary = config.dnsServer,
             dnsSecondary = config.secondaryDns,
+            useCustomDns = config.useCustomDns,
             enableIpv6 = config.enableIpv6,
             udpgwEnabled = config.udpgwEnabled,
             udpgwPort = config.udpgwPort,
-            hideServerDetails = config.lockServerAndProxy,
+            hideServerDetails = config.lockServerAndProxy || config.usePanelMode,
             onLog = { msg, level -> VpnStateBus.log("SOCKS5", msg, level) }
         )
         val socksPort = socks.start()
@@ -497,15 +497,18 @@ class HcYoniVpnService : VpnService() {
     }
 
     private fun establishTunInterface(config: VpnConfig): ParcelFileDescriptor {
+        val primaryDns = if (config.useCustomDns) config.dnsServer.ifBlank { "1.1.1.1" } else "1.1.1.1"
+        val secondaryDns = if (config.useCustomDns) config.secondaryDns else "8.8.8.8"
+
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(1420)
             .addAddress("198.18.0.1", 32)
             .addRoute("0.0.0.0", 0)
-            .addDnsServer(config.dnsServer.ifBlank { "8.8.8.8" })
+            .addDnsServer(primaryDns)
 
-        if (config.secondaryDns.isNotBlank()) {
-            builder.addDnsServer(config.secondaryDns)
+        if (secondaryDns.isNotBlank() && secondaryDns != primaryDns) {
+            builder.addDnsServer(secondaryDns)
         }
 
         if (config.enableIpv6) {
@@ -568,9 +571,9 @@ class HcYoniVpnService : VpnService() {
         sb.append("  task-stack-size: 86016\n")
         sb.append("  tcp-buffer-size: 65536\n")
         sb.append("  udp-recv-buffer-size: 524288\n")
-        sb.append("  udp-copy-buffer-nums: 32\n")
-        sb.append("  max-session-count: 256\n")
-        sb.append("  connect-timeout: 15000\n")
+        sb.append("  udp-copy-buffer-nums: 64\n")
+        sb.append("  max-session-count: 1024\n")
+        sb.append("  connect-timeout: 10000\n")
         sb.append("  tcp-read-write-timeout: 180000\n")
         sb.append("  udp-read-write-timeout: 45000\n")
         sb.append("  log-file: '").append(logPath).append("'\n")
