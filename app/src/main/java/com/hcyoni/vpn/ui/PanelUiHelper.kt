@@ -1,6 +1,6 @@
 package com.hcyoni.vpn.ui
 
-import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -17,9 +17,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -431,7 +428,6 @@ object PanelUiHelper {
             .show()
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     fun showStoreDialog(context: Context, storeUrl: String) {
         val cleanUrl = storeUrl.trim()
         if (!cleanUrl.startsWith("http", ignoreCase = true)) {
@@ -443,46 +439,13 @@ object PanelUiHelper {
             return
         }
 
-        val wv = WebView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (context.resources.displayMetrics.heightPixels * 0.68).toInt()
-            )
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val uri = request?.url ?: return false
-                    val urlStr = uri.toString().lowercase(Locale.US)
-                    if (urlStr.contains("wa.me") || urlStr.contains("whatsapp") ||
-                        urlStr.contains("mercadopago") || urlStr.startsWith("tg:") ||
-                        urlStr.startsWith("mailto:") || urlStr.startsWith("tel:")
-                    ) {
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                            return true
-                        } catch (_: Exception) {
-                        }
-                    }
-                    return false
-                }
+        val intent = Intent(context, StoreActivity::class.java).apply {
+            putExtra(StoreActivity.EXTRA_STORE_URL, cleanUrl)
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            loadUrl(cleanUrl)
         }
-
-        MaterialAlertDialogBuilder(context)
-            .setTitle("🛒 Tienda Oficial")
-            .setView(wv)
-            .setPositiveButton("Cerrar") { _, _ -> wv.destroy() }
-            .setNeutralButton("Abrir en navegador") { _, _ ->
-                wv.destroy()
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)))
-                } catch (_: Exception) {
-                }
-            }
-            .setOnCancelListener { wv.destroy() }
-            .show()
+        context.startActivity(intent)
     }
 
     fun checkAndShowUpdateDialog(activity: AppCompatActivity, update: PanelUpdateInfo?) {
