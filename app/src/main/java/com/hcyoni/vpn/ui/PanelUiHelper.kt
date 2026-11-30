@@ -67,11 +67,21 @@ object PanelUiHelper {
     ) {
         container.removeAllViews()
         val density = context.resources.displayMetrics.density
-        val cyan = ContextCompat.getColor(context, R.color.accent_cyan)
+        val activeTheme = PanelRepository.resolveTheme(
+            PanelRepository.loadCached(context),
+            ConfigStore.loadActiveThemeId(context)
+        )
+        val primaryAccent = safeColor(
+            activeTheme.accentPrimary,
+            ContextCompat.getColor(context, R.color.accent_cyan)
+        )
+        val secondaryAccent = safeColor(
+            activeTheme.accentSecondary,
+            ContextCompat.getColor(context, R.color.accent_green)
+        )
         val stroke = ContextCompat.getColor(context, R.color.stroke_subtle)
         val txtPrimary = ContextCompat.getColor(context, R.color.text_primary)
         val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
-        val green = ContextCompat.getColor(context, R.color.accent_green)
 
         for (srv in servers) {
             val isSelected = srv.id == selectedId
@@ -92,10 +102,13 @@ object PanelUiHelper {
                 }
                 background = GradientDrawable().apply {
                     cornerRadius = 14f * density
-                    setColor(if (isSelected) Color.parseColor("#132544") else Color.parseColor("#0A1120"))
+                    setColor(
+                        if (isSelected) withAlpha(primaryAccent, 32)
+                        else Color.parseColor("#B30A1120")
+                    )
                     setStroke(
-                        ((if (isSelected) 1.5f else 1f) * density).toInt(),
-                        if (isSelected) cyan else stroke
+                        ((if (isSelected) 1.6f else 1f) * density).toInt(),
+                        if (isSelected) primaryAccent else stroke
                     )
                 }
             }
@@ -148,7 +161,7 @@ object PanelUiHelper {
                 text = srv.name
                 textSize = 14.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(if (isSelected) cyan else txtPrimary)
+                setTextColor(if (isSelected) primaryAccent else txtPrimary)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -166,10 +179,10 @@ object PanelUiHelper {
             }
 
             val badges = buildList {
-                if (srv.forceHwidAuth) add("🔑 HWID")
+                if (srv.forceHwidAuth) add("HWID")
                 if (srv.expiryDateMillis > 0L) {
                     val fmt = SimpleDateFormat("dd/MM", Locale.getDefault())
-                    add("⏳ ${fmt.format(Date(srv.expiryDateMillis))}")
+                    add("Vence ${fmt.format(Date(srv.expiryDateMillis))}")
                 }
             }.joinToString("  •  ")
 
@@ -177,7 +190,7 @@ object PanelUiHelper {
                 val tvMeta = TextView(context).apply {
                     text = badges
                     textSize = 11f
-                    setTextColor(green)
+                    setTextColor(secondaryAccent)
                 }
                 col.addView(tvMeta)
             }
@@ -185,7 +198,7 @@ object PanelUiHelper {
             val tvCheck = TextView(context).apply {
                 text = if (isSelected) "●" else "○"
                 textSize = 16f
-                setTextColor(if (isSelected) green else txtSecondary)
+                setTextColor(if (isSelected) secondaryAccent else txtSecondary)
                 setPadding((8 * density).toInt(), 0, 0, 0)
             }
 
@@ -263,8 +276,13 @@ object PanelUiHelper {
     ) {
         val themes = PanelRepository.getAllThemes(panelResponse)
         val density = context.resources.displayMetrics.density
+        val txtPrimary = ContextCompat.getColor(context, R.color.text_primary)
+        val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+        val darkText = ContextCompat.getColor(context, R.color.bg_primary)
 
-        val listView = ListView(context).apply { dividerHeight = 1 }
+        val listView = ListView(context).apply {
+            dividerHeight = (1 * density).toInt()
+        }
         val adapter = object : BaseAdapter() {
             override fun getCount(): Int = themes.size
             override fun getItem(position: Int): PanelTheme = themes[position]
@@ -277,50 +295,81 @@ object PanelUiHelper {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(
-                        (14 * density).toInt(),
+                        (16 * density).toInt(),
                         (12 * density).toInt(),
-                        (14 * density).toInt(),
+                        (16 * density).toInt(),
                         (12 * density).toInt()
                     )
 
                     val swatch = View(context).apply {
                         id = android.R.id.icon
-                        val s = (34 * density).toInt()
+                        val s = (38 * density).toInt()
                         layoutParams = LinearLayout.LayoutParams(s, s).apply {
                             marginEnd = (12 * density).toInt()
                         }
                     }
-                    val title = TextView(context).apply {
-                        id = android.R.id.text1
-                        textSize = 14.5f
-                        typeface = Typeface.DEFAULT_BOLD
+                    val col = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        val title = TextView(context).apply {
+                            id = android.R.id.text1
+                            textSize = 14.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                        }
+                        val sub = TextView(context).apply {
+                            id = android.R.id.summary
+                            textSize = 11.5f
+                        }
+                        addView(title)
+                        addView(sub)
                     }
-                    val mark = TextView(context).apply {
+                    val badge = TextView(context).apply {
                         id = android.R.id.text2
-                        textSize = 14f
+                        textSize = 11f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(
+                            (10 * density).toInt(),
+                            (4 * density).toInt(),
+                            (10 * density).toInt(),
+                            (4 * density).toInt()
+                        )
                     }
                     addView(swatch)
-                    addView(title)
-                    addView(mark)
+                    addView(col)
+                    addView(badge)
                 }
 
                 val c1 = safeColor(theme.bgStart, Color.BLACK)
                 val c2 = safeColor(theme.accentPrimary, Color.CYAN)
+                val c3 = safeColor(theme.accentSecondary, Color.GREEN)
                 row.findViewById<View>(android.R.id.icon).background = GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(c1, c2)
+                    intArrayOf(c1, c2, c3)
                 ).apply {
-                    cornerRadius = 10f * density
+                    cornerRadius = 12f * density
                     setStroke((1.5f * density).toInt(), c2)
                 }
 
                 val tvTitle = row.findViewById<TextView>(android.R.id.text1)
                 tvTitle.text = if (theme.isBuiltIn) theme.name else "${theme.name} (Panel)"
-                tvTitle.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                tvTitle.setTextColor(if (isSelected) c2 else txtPrimary)
 
-                val tvMark = row.findViewById<TextView>(android.R.id.text2)
-                tvMark.text = if (isSelected) "✅" else ""
+                val tvSub = row.findViewById<TextView>(android.R.id.summary)
+                tvSub.text = describeThemeEffect(theme)
+                tvSub.setTextColor(txtSecondary)
+
+                val tvBadge = row.findViewById<TextView>(android.R.id.text2)
+                if (isSelected) {
+                    tvBadge.visibility = View.VISIBLE
+                    tvBadge.text = "ACTIVO"
+                    tvBadge.setTextColor(darkText)
+                    tvBadge.background = GradientDrawable().apply {
+                        cornerRadius = 20f * density
+                        setColor(c2)
+                    }
+                } else {
+                    tvBadge.visibility = View.GONE
+                }
                 return row
             }
         }
@@ -340,6 +389,22 @@ object PanelUiHelper {
         TvModeHelper.enhanceDialog(context, dialog)
     }
 
+    private fun describeThemeEffect(theme: PanelTheme): String {
+        if (theme.backgroundHtml.isNotBlank() || theme.backgroundHtmlUrl.startsWith("http", ignoreCase = true)) {
+            return "Fondo HTML animado del Panel"
+        }
+        return when (theme.effect.trim().lowercase()) {
+            "neurons", "neural", "network", "red_neuronal" -> "Red neuronal con pulsos 4K"
+            "galaxy", "stars", "cosmos", "space" -> "Galaxia y estrellas fugaces 4K"
+            "christmas_santa", "santa", "navidad", "christmas" -> "Nieve, Papá Noel y regalos 4K"
+            "snow", "nieve" -> "Nieve cristalina 4K"
+            "matrix", "code" -> "Lluvia digital Matrix 4K"
+            "fire", "embers", "crimson" -> "Brasas y fuego Gamer 4K"
+            "grid", "cyber" -> "Grilla Cyber Neón 4K"
+            else -> if (theme.backgroundImageUrl.isNotBlank()) "Imagen HD personalizada" else "Tema degradado HD"
+        }
+    }
+
     fun showUnreadNoticesIfAny(context: Context, notices: List<PanelNotice>) {
         if (notices.isEmpty()) return
         val seen = ConfigStore.getSeenNoticeIds(context)
@@ -347,7 +412,7 @@ object PanelUiHelper {
         if (unread.isEmpty()) return
 
         unread.forEach { ConfigStore.markNoticeSeen(context, it.id) }
-        showNoticesListDialog(context, "📢 Avisos Importantes", unread)
+        showNoticesListDialog(context, "Avisos Importantes", unread)
     }
 
     fun showNoticesListDialog(context: Context, title: String, notices: List<PanelNotice>) {
@@ -406,7 +471,7 @@ object PanelUiHelper {
 
             if (n.linkUrl.startsWith("http", ignoreCase = true)) {
                 val tvLink = TextView(context).apply {
-                    text = "➜ Abrir enlace"
+                    text = "Abrir enlace →"
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
                     isFocusable = true
@@ -463,8 +528,8 @@ object PanelUiHelper {
 
         val builder = MaterialAlertDialogBuilder(activity)
             .setTitle(
-                if (update.mandatory) "⚠️ Actualización Obligatoria (${update.versionName})"
-                else "🚀 Nueva versión disponible (${update.versionName})"
+                if (update.mandatory) "Actualización Obligatoria (${update.versionName})"
+                else "Nueva versión disponible (${update.versionName})"
             )
             .setMessage(
                 update.changelog.ifBlank { "Hay una nueva actualización disponible de HC YONI con mejoras importantes." }
@@ -574,6 +639,10 @@ object PanelUiHelper {
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
     }
 
     private fun safeColor(raw: String, fallback: Int): Int {
