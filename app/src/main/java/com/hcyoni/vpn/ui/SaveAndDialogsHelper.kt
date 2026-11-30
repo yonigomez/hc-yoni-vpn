@@ -37,6 +37,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -44,7 +45,6 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.hcyoni.vpn.BuildConfig
 import com.hcyoni.vpn.R
 import com.hcyoni.vpn.data.ConfigStore
-import com.hcyoni.vpn.data.PanelRepository
 import com.hcyoni.vpn.databinding.DialogSaveConfigBinding
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.ssh.WifiShareProxyServer
@@ -157,6 +157,88 @@ object SaveAndDialogsHelper {
         webView.loadDataWithBaseURL(null, doc, "text/html", "UTF-8", null)
     }
 
+    fun showBannerPreviewDialog(context: Context, rawBanner: String) {
+        val content = rawBanner.trim()
+        if (content.isEmpty()) {
+            Toast.makeText(
+                context,
+                "Escribe primero un texto o código HTML para ver la demostración",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val density = context.resources.displayMetrics.density
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (14 * density).toInt(),
+                (12 * density).toInt(),
+                (14 * density).toInt(),
+                (8 * density).toInt()
+            )
+        }
+
+        val tvTitle = TextView(context).apply {
+            text = "📢 VISTA PREVIA DEL BANNER"
+            textSize = 12f
+            letterSpacing = 0.06f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(context, R.color.accent_cyan))
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+
+        val frame = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_cyber_banner_frame)
+            setPadding(
+                (8 * density).toInt(),
+                (8 * density).toInt(),
+                (8 * density).toInt(),
+                (8 * density).toInt()
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (context.resources.displayMetrics.heightPixels * 0.50).toInt()
+            )
+        }
+
+        val nestedScroll = NestedScrollView(context).apply {
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val wv = WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        configureBannerWebView(wv, context)
+        renderHtmlIntoWebView(wv, content)
+
+        nestedScroll.addView(wv)
+        frame.addView(nestedScroll)
+        root.addView(tvTitle)
+        root.addView(frame)
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle("Demostración del Banner")
+            .setView(root)
+            .setPositiveButton("Volver a editar", null)
+            .setOnDismissListener {
+                try {
+                    wv.stopLoading()
+                    wv.destroy()
+                } catch (_: Exception) {
+                }
+            }
+            .show()
+    }
+
     fun showEncryptedSaveDialog(
         activity: AppCompatActivity,
         baseConfig: VpnConfig,
@@ -187,6 +269,7 @@ object SaveAndDialogsHelper {
         if (rememberedNote.isNotBlank()) {
             dlg.cbShowNote.isChecked = true
             dlg.tilSaveNote.visibility = View.VISIBLE
+            dlg.btnPreviewBanner.visibility = View.VISIBLE
             dlg.etSaveNote.setText(rememberedNote)
         }
 
@@ -240,6 +323,11 @@ object SaveAndDialogsHelper {
 
         dlg.cbShowNote.setOnCheckedChangeListener { _, checked ->
             dlg.tilSaveNote.visibility = if (checked) View.VISIBLE else View.GONE
+            dlg.btnPreviewBanner.visibility = if (checked) View.VISIBLE else View.GONE
+        }
+
+        dlg.btnPreviewBanner.setOnClickListener {
+            showBannerPreviewDialog(activity, dlg.etSaveNote.text?.toString().orEmpty())
         }
 
         MaterialAlertDialogBuilder(activity)
@@ -274,6 +362,7 @@ object SaveAndDialogsHelper {
                 }
 
                 val creatorTag = dlg.etSaveCreatorTag.text?.toString()?.trim().orEmpty()
+                    .ifBlank { "by: Yoni Gómez" }
                 ConfigStore.saveLastCreatorTag(activity, creatorTag)
 
                 val note = if (dlg.cbShowNote.isChecked) {
@@ -286,10 +375,12 @@ object SaveAndDialogsHelper {
                 }
 
                 val secured = baseConfig.copy(
+                    usePanelMode = false,
+                    selectedPanelServerId = "",
                     username = if (authWithHwid) "" else baseConfig.username,
                     password = if (authWithHwid) "" else baseConfig.password,
                     privateKey = if (authWithHwid) "" else baseConfig.privateKey,
-                    useHwidWhenEmpty = if (authWithHwid) true else baseConfig.useHwidWhenEmpty,
+                    useHwidWhenEmpty = true,
                     forceHwidAuth = authWithHwid,
                     allowWifiShare = allowWifi,
                     wifiShareEnabled = if (allowWifi) baseConfig.wifiShareEnabled else false,
@@ -428,7 +519,7 @@ object SaveAndDialogsHelper {
         if (!current.allowWifiShare) {
             MaterialAlertDialogBuilder(context)
                 .setTitle("Pasar Wi-Fi (Hotspot)")
-                .setMessage("🔒 Esta función fue bloqueada por el creador del servidor al exportar el archivo.")
+                .setMessage("🔒 Esta función fue bloqueada por el creador del servidor.")
                 .setPositiveButton("Entendido", null)
                 .show()
             return
@@ -485,23 +576,35 @@ object SaveAndDialogsHelper {
     fun showFullSettingsDialog(
         context: Context,
         current: VpnConfig,
-        onApply: (updatedConfig: VpnConfig, panelUrlChanged: Boolean) -> Unit
+        onApply: (updatedConfig: VpnConfig) -> Unit
     ) {
+        val density = context.resources.displayMetrics.density
+        val cyan = ContextCompat.getColor(context, R.color.accent_cyan)
         val scroll = ScrollView(context)
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 20, 48, 12)
+            setPadding(
+                (20 * density).toInt(),
+                (14 * density).toInt(),
+                (20 * density).toInt(),
+                (10 * density).toInt()
+            )
         }
 
-        val oldPanelUrl = ConfigStore.loadPanelUrl(context)
-        val etPanelUrl = EditText(context).apply {
-            hint = "URL del Panel (ej: http://142.249.120.240:8090)"
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
-            setText(oldPanelUrl)
+        fun sectionHeader(title: String): TextView {
+            return TextView(context).apply {
+                text = title
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cyan)
+                setPadding(0, (10 * density).toInt(), 0, (4 * density).toInt())
+            }
         }
+
         val swUdpgw = CheckBox(context).apply {
             text = "Modo Juegos / UDP (BadVPN UDPGW)"
             isChecked = current.udpgwEnabled
+            isFocusable = true
         }
         val etPort = EditText(context).apply {
             hint = "Puerto UDPGW (por defecto 7300)"
@@ -509,15 +612,16 @@ object SaveAndDialogsHelper {
             setText(current.udpgwPort.toString())
         }
         val swDns = MaterialSwitch(context).apply {
-            text = "Usar DNS personalizado (apagado = automático VPS)"
+            text = "Usar DNS personalizado (apagado = automático rápido)"
             isChecked = current.useCustomDns
+            isFocusable = true
         }
         val etDns1 = EditText(context).apply {
-            hint = "DNS 1 (ej: 8.8.8.8)"
+            hint = "DNS 1 (ej: 1.1.1.1)"
             setText(current.dnsServer)
         }
         val etDns2 = EditText(context).apply {
-            hint = "DNS 2 (ej: 1.1.1.1)"
+            hint = "DNS 2 (ej: 8.8.8.8)"
             setText(current.secondaryDns)
         }
         val etKeepAlive = EditText(context).apply {
@@ -525,48 +629,58 @@ object SaveAndDialogsHelper {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(current.keepAliveIntervalSec.toString())
         }
-        val swHwidAuto = MaterialSwitch(context).apply {
-            text = "Autologin con HWID si usuario y clave están vacíos"
-            isChecked = current.useHwidWhenEmpty
-            isEnabled = !current.lockCredentials && !current.forceHwidAuth
-        }
         val swReconnect = MaterialSwitch(context).apply {
             text = "Reconexión automática ante caídas"
             isChecked = current.autoReconnect
+            isFocusable = true
         }
         val swBoot = MaterialSwitch(context).apply {
-            text = "Iniciar automáticamente al encender el celular"
+            text = "Iniciar automáticamente al encender el equipo"
             isChecked = current.autoStartOnBoot
+            isFocusable = true
         }
         val swIpv6 = MaterialSwitch(context).apply {
             text = "Permitir reenvío IPv6 en el túnel"
             isChecked = current.enableIpv6
+            isFocusable = true
         }
 
         val batteryOk = BatteryAndSystemHelper.isIgnoringBatteryOptimizations(context)
         val btnBattery = MaterialButton(context).apply {
             text = if (batteryOk) "✅ No suspender aplicación (Activo)" else "⚠️ Activar: No suspender aplicación"
+            isFocusable = true
             setOnClickListener { showBatteryProtectionDialog(context) }
         }
         val btnAlwaysVpn = MaterialButton(context).apply {
             text = "Configurar VPN siempre activa (Sistema)"
+            isFocusable = true
             setOnClickListener { BatteryAndSystemHelper.openVpnSystemSettings(context) }
         }
 
         listOf(
-            etPanelUrl, swUdpgw, etPort, swDns, etDns1, etDns2, etKeepAlive,
-            swHwidAuto, swReconnect, swBoot, swIpv6, btnBattery, btnAlwaysVpn
+            sectionHeader("MODO JUEGOS Y PUERTO UDP"),
+            swUdpgw,
+            etPort,
+            sectionHeader("SERVIDORES DNS"),
+            swDns,
+            etDns1,
+            etDns2,
+            sectionHeader("ESTABILIDAD Y CONEXIÓN"),
+            etKeepAlive,
+            swReconnect,
+            swBoot,
+            swIpv6,
+            sectionHeader("PROTECCIÓN DEL SISTEMA"),
+            btnBattery,
+            btnAlwaysVpn
         ).forEach { box.addView(it) }
+
         scroll.addView(box)
 
         MaterialAlertDialogBuilder(context)
             .setTitle("Ajustes de HC YONI")
             .setView(scroll)
             .setPositiveButton("Guardar") { _, _ ->
-                val newUrl = etPanelUrl.text?.toString()?.trim()?.trimEnd('/').orEmpty()
-                    .ifBlank { PanelRepository.DEFAULT_PANEL_URL }
-                ConfigStore.savePanelUrl(context, newUrl)
-
                 val port = etPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 7300
                 val d1 = etDns1.text?.toString()?.trim().orEmpty().ifBlank { "8.8.8.8" }
                 val d2 = etDns2.text?.toString()?.trim().orEmpty().ifBlank { "1.1.1.1" }
@@ -579,12 +693,11 @@ object SaveAndDialogsHelper {
                         dnsServer = d1,
                         secondaryDns = d2,
                         keepAliveIntervalSec = ping,
-                        useHwidWhenEmpty = if (current.lockCredentials || current.forceHwidAuth) current.useHwidWhenEmpty else swHwidAuto.isChecked,
+                        useHwidWhenEmpty = true,
                         autoReconnect = swReconnect.isChecked,
                         autoStartOnBoot = swBoot.isChecked,
                         enableIpv6 = swIpv6.isChecked
-                    ),
-                    newUrl != oldPanelUrl
+                    )
                 )
             }
             .setNegativeButton("Cancelar", null)
@@ -629,11 +742,12 @@ object SaveAndDialogsHelper {
             Creador: Jonathan Gastón Gómez
             WhatsApp / Soporte: +54 9 3873 063499
             
-            Tu HWID único:
+            Tu identificador HWID único:
             $myHwid
             
             Funciones principales:
-            • Servidores en la nube sincronizados directo desde PANEL YONI.
+            • Servidores en la nube sincronizados automáticamente.
+            • Conexión mediante reconocimiento de HWID por defecto.
             • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
             • Los archivos .yoni recibidos por WhatsApp se abren directamente con HC YONI.
             • Modo Gaming Exclusivo: concentra 100% del internet solo en tus juegos elegidos.
