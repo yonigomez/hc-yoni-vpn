@@ -152,6 +152,26 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="12.5sp"
                 android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnServerGuide"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:layout_marginTop="8dp"
+                android:focusable="true"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Guía: Cloudflare vs CloudFront (Recomendado)"
+                android:textColor="@color/accent_cyan"
+                android:textSize="11.5sp"
+                app:cornerRadius="10dp"
+                app:icon="@drawable/ic_info"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="15dp"
+                app:iconTint="@color/accent_cyan"
+                app:strokeColor="@color/stroke_subtle" />
         </LinearLayout>
 
         <!-- Tarjeta: Credenciales y Servidor SSH -->
