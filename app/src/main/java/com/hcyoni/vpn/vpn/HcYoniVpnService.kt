@@ -21,6 +21,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.hcyoni.vpn.R
 import com.hcyoni.vpn.data.ConfigStore
+import com.hcyoni.vpn.data.PanelRepository
 import com.hcyoni.vpn.data.VpnStateBus
 import com.hcyoni.vpn.model.LogLevel
 import com.hcyoni.vpn.model.TrafficStats
@@ -63,6 +64,9 @@ class HcYoniVpnService : VpnService() {
 
     @Volatile
     private var shouldRun = false
+
+    @Volatile
+    private var runningConfigFingerprint = ""
 
     @Volatile
     private var underlyingNetwork: Network? = null
@@ -115,20 +119,47 @@ class HcYoniVpnService : VpnService() {
             return START_STICKY
         }
 
-        if (intent?.action == ACTION_RECONNECT_TUN) {
-            if (!shouldRun) {
+        // Sincronizar config si vino adjunta en el Intent
+        intent?.getStringExtra(EXTRA_CONFIG_JSON)?.takeIf { it.isNotBlank() }?.let { raw ->
+            try {
+                ConfigStore.saveConfig(this, VpnConfig.fromJson(raw))
+            } catch (_: Exception) {
+            }
+        }
+
+        val config = loadFreshEffectiveConfig()
+
+        if (intent?.action == ACTION_RECONNECT_TUN || intent?.action == ACTION_SWITCH_SERVER) {
+            val validationError = validateSecurityConstraints(config)
+            if (validationError != null) {
+                VpnStateBus.log("Seguridad", validationError, LogLevel.ERROR)
+                stopWithError(validationError)
+                return START_NOT_STICKY
+            }
+
+            if (intent.action == ACTION_RECONNECT_TUN && !shouldRun) {
                 stopForegroundAndSelf()
                 return START_NOT_STICKY
             }
-            val cfg = ConfigStore.loadConfig(this)
-            VpnStateBus.log("VPN", "Aplicando cambios de apps / Modo Gaming...", LogLevel.INFO)
+
+            VpnStateBus.log(
+                "VPN",
+                if (intent.action == ACTION_SWITCH_SERVER) "Cambiando a servidor: ${config.profileName}..."
+                else "Aplicando cambios de apps / Modo Gaming...",
+                LogLevel.INFO
+            )
+            shouldRun = true
+            ConfigStore.setLastConnected(this, true)
+            acquireLocks()
             engineJob?.cancel()
+            statsJob?.cancel()
             teardownPipeline()
-            startEngine(cfg)
+            runningConfigFingerprint = buildConfigFingerprint(config)
+            VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
+            startEngine(config)
             return START_STICKY
         }
 
-        val config = ConfigStore.loadConfig(this)
         val validationError = validateSecurityConstraints(config)
         if (validationError != null) {
             VpnStateBus.log("Seguridad", validationError, LogLevel.ERROR)
@@ -136,10 +167,21 @@ class HcYoniVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        if (!shouldRun || engineJob?.isActive != true) {
+        val newFingerprint = buildConfigFingerprint(config)
+        val serverChangedWhileRunning = shouldRun && engineJob?.isActive == true &&
+            newFingerprint != runningConfigFingerprint
+
+        if (!shouldRun || engineJob?.isActive != true || serverChangedWhileRunning) {
+            if (serverChangedWhileRunning) {
+                engineJob?.cancel()
+                statsJob?.cancel()
+                teardownPipeline()
+            }
             shouldRun = true
+            runningConfigFingerprint = newFingerprint
             ConfigStore.setLastConnected(this, true)
             acquireLocks()
+            VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
             startEngine(config)
         }
         return START_STICKY
@@ -170,8 +212,36 @@ class HcYoniVpnService : VpnService() {
         super.onDestroy()
     }
 
+    private fun loadFreshEffectiveConfig(): VpnConfig {
+        val diskCfg = ConfigStore.loadConfig(this)
+        if (!diskCfg.usePanelMode || diskCfg.selectedPanelServerId.isBlank()) {
+            return diskCfg
+        }
+        val cachedPanel = PanelRepository.loadCached(this)
+        val resolved = PanelRepository.resolveActivePanelServer(diskCfg, cachedPanel)
+        if (resolved != diskCfg) {
+            ConfigStore.saveConfig(this, resolved)
+        }
+        return resolved
+    }
+
+    private fun buildConfigFingerprint(config: VpnConfig): String {
+        return listOf(
+            config.usePanelMode,
+            config.selectedPanelServerId,
+            config.sshHost,
+            config.sshPort,
+            config.proxyHost,
+            config.proxyPort,
+            config.useTls,
+            config.sniHost,
+            config.username,
+            config.payload.hashCode()
+        ).joinToString("|")
+    }
+
     private fun visibleServerLabel(config: VpnConfig): String {
-        return if (config.lockServerAndProxy) {
+        return if (config.lockServerAndProxy || config.usePanelMode) {
             config.profileName.ifBlank { "Servidor protegido" }
         } else {
             "${config.sshHost}:${config.sshPort}"
@@ -208,8 +278,9 @@ class HcYoniVpnService : VpnService() {
             var quickDrops = 0
 
             while (isActive && shouldRun) {
-                val cfg = ConfigStore.loadConfig(this@HcYoniVpnService).takeIf { it.sshHost.isNotBlank() }
-                    ?: initialConfig
+                val cfg = loadFreshEffectiveConfig().takeIf { it.sshHost.isNotBlank() } ?: initialConfig
+                runningConfigFingerprint = buildConfigFingerprint(cfg)
+                VpnStateBus.updateConnectionMeta(cfg.selectedPanelServerId, cfg.profileName)
 
                 val secError = validateSecurityConstraints(cfg)
                 if (secError != null) {
@@ -355,6 +426,7 @@ class HcYoniVpnService : VpnService() {
         val connectedAt = System.currentTimeMillis()
         val label = visibleServerLabel(config)
         val gamingActive = config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()
+        VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
         VpnStateBus.updateState(
             VpnState.CONNECTED,
             if (gamingActive) "Conectado (Gaming Exclusivo) • $label" else "Conectado • $label"
@@ -559,6 +631,7 @@ class HcYoniVpnService : VpnService() {
 
     private fun stopWithError(errorMessage: String) {
         shouldRun = false
+        runningConfigFingerprint = ""
         ConfigStore.setLastConnected(this, false)
         engineJob?.cancel()
         statsJob?.cancel()
@@ -571,6 +644,7 @@ class HcYoniVpnService : VpnService() {
 
     private fun stopVpnCompletely(userInitiated: Boolean) {
         shouldRun = false
+        runningConfigFingerprint = ""
         if (userInitiated) {
             ConfigStore.setLastConnected(this, false)
         }
@@ -764,6 +838,8 @@ class HcYoniVpnService : VpnService() {
         const val ACTION_DISCONNECT = "com.hcyoni.vpn.ACTION_DISCONNECT"
         const val ACTION_REFRESH_WIFI_SHARE = "com.hcyoni.vpn.ACTION_REFRESH_WIFI_SHARE"
         const val ACTION_RECONNECT_TUN = "com.hcyoni.vpn.ACTION_RECONNECT_TUN"
+        const val ACTION_SWITCH_SERVER = "com.hcyoni.vpn.ACTION_SWITCH_SERVER"
+        const val EXTRA_CONFIG_JSON = "extra_config_json"
         private const val CHANNEL_ID = "hc_yoni_vpn_channel"
         private const val NOTIFICATION_ID = 1001
     }
