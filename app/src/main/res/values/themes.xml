@@ -9,5 +9,20 @@
         <item name="colorOnSurface">@color/text_primary</item>
         <item name="android:statusBarColor">@color/bg_primary</item>
         <item name="android:navigationBarColor">@color/bg_primary</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.HCYoni.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.HCYoni.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/bg_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/bg_surface</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorPrimary">@color/accent_cyan</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.HCYoni.Dialog</item>
+    </style>
+
+    <style name="ShapeAppearance.HCYoni.Dialog" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">22dp</item>
     </style>
 </resources>
