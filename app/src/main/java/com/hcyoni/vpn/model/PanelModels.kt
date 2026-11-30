@@ -16,7 +16,8 @@ data class PanelNotice(
     val title: String,
     val message: String,
     val linkUrl: String = "",
-    val createdAt: String = ""
+    val createdAt: String = "",
+    val deliveryMode: String = "both" // "in_app", "system", "both"
 )
 
 data class PanelTheme(
@@ -27,8 +28,10 @@ data class PanelTheme(
     val cardColor: String = "#101C36",
     val accentPrimary: String = "#00F0FF",
     val accentSecondary: String = "#00FFA3",
-    val effect: String = "none", // "none", "stars", "snow", "grid"
+    val effect: String = "none",
     val backgroundImageUrl: String = "",
+    val backgroundHtml: String = "",
+    val backgroundHtmlUrl: String = "",
     val isBuiltIn: Boolean = false
 )
 
@@ -37,6 +40,7 @@ data class PanelServerItem(
     val name: String,
     val description: String = "",
     val icon: String = "🚀",
+    val iconUrl: String = "",
     val sshHost: String = "",
     val sshPort: Int = 22,
     val proxyHost: String = "",
@@ -60,6 +64,8 @@ data class PanelServerItem(
         val lockCreds = forceHwidAuth || lockCredentials
         return current.copy(
             profileName = name.ifBlank { "Servidor HC YONI" },
+            usePanelMode = true,
+            selectedPanelServerId = id,
             sshHost = sshHost,
             sshPort = sshPort,
             proxyHost = proxyHost,
@@ -89,6 +95,8 @@ data class PanelServerItem(
 
 data class PanelSyncResponse(
     val storeUrl: String = "",
+    val defaultThemeId: String = "",
+    val creatorTag: String = "",
     val appUpdate: PanelUpdateInfo? = null,
     val notices: List<PanelNotice> = emptyList(),
     val themes: List<PanelTheme> = emptyList(),
@@ -98,6 +106,8 @@ data class PanelSyncResponse(
         fun fromJson(raw: String): PanelSyncResponse {
             val root = JSONObject(raw)
             val storeUrl = root.optString("storeUrl", "").trim()
+            val defaultThemeId = root.optString("defaultThemeId", "").trim()
+            val creatorTag = root.optString("creatorTag", "").trim()
 
             val updObj = root.optJSONObject("appUpdate")
             val update = if (updObj != null && updObj.optInt("versionCode", 0) > 0) {
@@ -112,16 +122,14 @@ data class PanelSyncResponse(
                 null
             }
 
-            val noticesList = parseNotices(root.optJSONArray("notices"))
-            val themesList = parseThemes(root.optJSONArray("themes"))
-            val serversList = parseServers(root.optJSONArray("servers"))
-
             return PanelSyncResponse(
                 storeUrl = storeUrl,
+                defaultThemeId = defaultThemeId,
+                creatorTag = creatorTag,
                 appUpdate = update,
-                notices = noticesList,
-                themes = themesList,
-                servers = serversList
+                notices = parseNotices(root.optJSONArray("notices")),
+                themes = parseThemes(root.optJSONArray("themes")),
+                servers = parseServers(root.optJSONArray("servers"))
             )
         }
 
@@ -133,6 +141,16 @@ data class PanelSyncResponse(
                 val id = o.optString("id", "").ifBlank { "notice_$i" }
                 val title = o.optString("title", "Aviso").trim()
                 val msg = o.optString("message", "").trim()
+                val rawDelivery = o.optString("deliveryMode", "")
+                    .ifBlank { o.optString("notifyType", "") }
+                    .ifBlank { o.optString("type", "both") }
+                    .trim()
+                    .lowercase()
+                val delivery = when (rawDelivery) {
+                    "in_app", "app", "inside" -> "in_app"
+                    "system", "push", "outside", "notification" -> "system"
+                    else -> "both"
+                }
                 if (msg.isNotEmpty()) {
                     out.add(
                         PanelNotice(
@@ -140,7 +158,8 @@ data class PanelSyncResponse(
                             title = title,
                             message = msg,
                             linkUrl = o.optString("linkUrl", "").trim(),
-                            createdAt = o.optString("createdAt", "").trim()
+                            createdAt = o.optString("createdAt", "").trim(),
+                            deliveryMode = delivery
                         )
                     )
                 }
@@ -156,6 +175,12 @@ data class PanelSyncResponse(
                 val id = o.optString("id", "").trim()
                 val name = o.optString("name", "").trim()
                 if (id.isNotEmpty() && name.isNotEmpty()) {
+                    val bgHtml = o.optString("backgroundHtml", "")
+                        .ifBlank { o.optString("htmlContent", "") }
+                        .trim()
+                    val bgHtmlUrl = o.optString("backgroundHtmlUrl", "")
+                        .ifBlank { o.optString("htmlUrl", "") }
+                        .trim()
                     out.add(
                         PanelTheme(
                             id = id,
@@ -167,6 +192,8 @@ data class PanelSyncResponse(
                             accentSecondary = o.optString("accentSecondary", "#00FFA3"),
                             effect = o.optString("effect", "none").lowercase(),
                             backgroundImageUrl = o.optString("backgroundImageUrl", "").trim(),
+                            backgroundHtml = bgHtml,
+                            backgroundHtmlUrl = bgHtmlUrl,
                             isBuiltIn = false
                         )
                     )
@@ -183,12 +210,26 @@ data class PanelSyncResponse(
                 val sshHost = o.optString("sshHost", "").trim()
                 val name = o.optString("name", "").trim()
                 if (sshHost.isEmpty() || name.isEmpty()) continue
+
+                val rawIcon = o.optString("icon", "🚀").trim().ifBlank { "🚀" }
+                val explicitIconUrl = o.optString("iconUrl", "")
+                    .ifBlank { o.optString("imageUrl", "") }
+                    .ifBlank { o.optString("iconImage", "") }
+                    .trim()
+                val resolvedIconUrl = when {
+                    explicitIconUrl.startsWith("http", ignoreCase = true) -> explicitIconUrl
+                    rawIcon.startsWith("http", ignoreCase = true) -> rawIcon
+                    else -> ""
+                }
+                val resolvedEmoji = if (rawIcon.startsWith("http", ignoreCase = true)) "🌐" else rawIcon
+
                 out.add(
                     PanelServerItem(
                         id = o.optString("id", "srv_$i"),
                         name = name,
                         description = o.optString("description", "").trim(),
-                        icon = o.optString("icon", "🚀").ifBlank { "🚀" },
+                        icon = resolvedEmoji,
+                        iconUrl = resolvedIconUrl,
                         sshHost = sshHost,
                         sshPort = o.optInt("sshPort", 22).coerceIn(1, 65535),
                         proxyHost = o.optString("proxyHost", "").trim(),
