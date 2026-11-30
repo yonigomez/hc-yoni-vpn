@@ -223,6 +223,7 @@ class HcYoniVpnService : VpnService() {
             while (isActive && shouldRun) {
                 delay(12_000L)
                 if (!shouldRun) break
+                if (VpnStateBus.state.value != VpnState.CONNECTED) continue
                 if (VpnStateBus.isUiVisible(this@HcYoniVpnService)) continue
 
                 val sync = PanelRepository.syncFromPanelLive(this@HcYoniVpnService) ?: continue
@@ -560,6 +561,8 @@ class HcYoniVpnService : VpnService() {
             }
         }
 
+        // No excluimos packageName: el socket SSH ya usa protect(socket),
+        // permitiendo que la app actualice servidores, íconos y Tienda usando el túnel en 4G.
         if (config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()) {
             for (pkg in config.gamingAllowedApps) {
                 if (pkg != packageName) {
@@ -570,10 +573,6 @@ class HcYoniVpnService : VpnService() {
                 }
             }
         } else {
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (_: Exception) {
-            }
             for (pkg in config.excludedApps) {
                 if (pkg != packageName) {
                     try {
