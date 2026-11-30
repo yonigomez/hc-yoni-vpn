@@ -48,6 +48,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.hcyoni.vpn.BuildConfig
 import com.hcyoni.vpn.R
 import com.hcyoni.vpn.data.ConfigStore
+import com.hcyoni.vpn.data.PanelRepository
 import com.hcyoni.vpn.databinding.DialogSaveConfigBinding
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.ssh.WifiShareProxyServer
@@ -80,6 +81,27 @@ object SaveAndDialogsHelper {
         dialog.show()
         TvModeHelper.enhanceDialog(context, dialog)
         return dialog
+    }
+
+    private fun resolveThemeAccents(context: Context): Pair<Int, Int> {
+        val theme = PanelRepository.resolveTheme(
+            PanelRepository.loadCached(context),
+            ConfigStore.loadActiveThemeId(context)
+        )
+        val p = safeColor(theme.accentPrimary, ContextCompat.getColor(context, R.color.accent_cyan))
+        val s = safeColor(theme.accentSecondary, ContextCompat.getColor(context, R.color.accent_green))
+        return p to s
+    }
+
+    private fun safeColor(raw: String, fallback: Int): Int {
+        val t = raw.trim()
+        if (t.isEmpty()) return fallback
+        val hex = if (t.startsWith("#")) t else "#$t"
+        return try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            fallback
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -179,6 +201,7 @@ object SaveAndDialogsHelper {
         }
 
         val density = context.resources.displayMetrics.density
+        val (primaryAccent, _) = resolveThemeAccents(context)
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(
@@ -190,11 +213,14 @@ object SaveAndDialogsHelper {
         }
 
         val tvTitle = TextView(context).apply {
-            text = "📢 VISTA PREVIA DEL BANNER"
+            text = "VISTA PREVIA DEL BANNER"
             textSize = 12f
             letterSpacing = 0.06f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ContextCompat.getColor(context, R.color.accent_cyan))
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(primaryAccent)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_bell, 0, 0, 0)
+            compoundDrawablePadding = (6 * density).toInt()
             setPadding(0, 0, 0, (8 * density).toInt())
         }
 
@@ -500,7 +526,7 @@ object SaveAndDialogsHelper {
             MaterialAlertDialogBuilder(context)
                 .setTitle("Servidor Guardado")
                 .setMessage(
-                    "✅ Guardado en tu carpeta:\n${result.displayPath}\n\n" +
+                    "Guardado en tu carpeta:\n${result.displayPath}\n\n" +
                         "Puedes enviarlo por WhatsApp ahora mismo o encontrarlo en Descargas → HC YONI."
                 )
                 .setPositiveButton("Compartir (WhatsApp)") { _, _ ->
@@ -543,7 +569,7 @@ object SaveAndDialogsHelper {
                 context,
                 MaterialAlertDialogBuilder(context)
                     .setTitle("Pasar Wi-Fi (Hotspot)")
-                    .setMessage("🔒 Esta función fue bloqueada por el creador del servidor.")
+                    .setMessage("Esta función fue bloqueada por el creador del servidor.")
                     .setPositiveButton("Entendido", null)
             )
             return
@@ -606,8 +632,11 @@ object SaveAndDialogsHelper {
         onApply: (updatedConfig: VpnConfig) -> Unit
     ) {
         val density = context.resources.displayMetrics.density
-        val cyan = ContextCompat.getColor(context, R.color.accent_cyan)
+        val (primaryAccent, secondaryAccent) = resolveThemeAccents(context)
+        val amber = ContextCompat.getColor(context, R.color.accent_amber)
         val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+        val subtleStroke = ContextCompat.getColor(context, R.color.stroke_subtle)
+
         val scroll = ScrollView(context)
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -624,23 +653,23 @@ object SaveAndDialogsHelper {
                 text = title
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(cyan)
-                setPadding(0, (10 * density).toInt(), 0, (4 * density).toInt())
+                setTextColor(primaryAccent)
+                setPadding(0, (12 * density).toInt(), 0, (4 * density).toInt())
             }
         }
 
         val wasTvMode = ConfigStore.isTvModeEnabled(context)
         val isHardwareTv = BatteryAndSystemHelper.isTvDevice(context)
         val swTvMode = MaterialSwitch(context).apply {
-            text = "📺 Modo TV (Control Remoto / D-Pad)"
+            text = "Modo TV (Control Remoto / D-Pad)"
             isChecked = wasTvMode
             isFocusable = true
         }
         val tvModeDesc = TextView(context).apply {
             text = if (isHardwareTv) {
-                "TV detectada automáticamente. Resalta cada apartado con borde luminoso y muestra primero los Servidores del Panel."
+                "TV detectada automáticamente. Resalta cada apartado, prioriza Servidores del Panel y conecta automáticamente."
             } else {
-                "Actívalo si usas TV Box o control remoto: resalta cada apartado y muestra primero los Servidores del Panel."
+                "Resalta cada apartado para control remoto, prioriza Servidores del Panel y conecta automáticamente."
             }
             textSize = 11.5f
             setTextColor(txtSecondary)
@@ -692,18 +721,42 @@ object SaveAndDialogsHelper {
         }
 
         val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
-        val btnBattery = MaterialButton(context).apply {
-            text = if (!profile.needsAttention) {
-                "✅ Optimizado (${profile.brand})"
-            } else {
-                "⚠️ Optimizar para ${profile.brand}"
-            }
+        val btnBattery = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            val ok = !profile.needsAttention
+            text = if (ok) "Optimizado (${profile.brand})" else "Optimizar para ${profile.brand}"
+            setTextColor(if (ok) secondaryAccent else amber)
+            setIconResource(R.drawable.ic_shield_lock)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            iconTint = ColorStateList.valueOf(if (ok) secondaryAccent else amber)
+            setStrokeColor(ColorStateList.valueOf(subtleStroke))
+            cornerRadius = (12 * density).toInt()
             isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (4 * density).toInt()
+                bottomMargin = (6 * density).toInt()
+            }
             setOnClickListener { showBatteryProtectionDialog(context) }
         }
-        val btnAlwaysVpn = MaterialButton(context).apply {
+        val btnAlwaysVpn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Configurar VPN siempre activa (Sistema)"
+            setTextColor(primaryAccent)
+            setIconResource(R.drawable.ic_lock)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            iconTint = ColorStateList.valueOf(primaryAccent)
+            setStrokeColor(ColorStateList.valueOf(subtleStroke))
+            cornerRadius = (12 * density).toInt()
             isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener { BatteryAndSystemHelper.openVpnSystemSettings(context) }
         }
 
@@ -748,6 +801,7 @@ object SaveAndDialogsHelper {
                     } else {
                         current.usePanelMode
                     }
+                    val autoBoot = if (tvOn) true else swBoot.isChecked
 
                     onApply(
                         current.copy(
@@ -760,7 +814,7 @@ object SaveAndDialogsHelper {
                             keepAliveIntervalSec = ping,
                             useHwidWhenEmpty = true,
                             autoReconnect = swReconnect.isChecked,
-                            autoStartOnBoot = swBoot.isChecked,
+                            autoStartOnBoot = autoBoot,
                             enableIpv6 = swIpv6.isChecked
                         )
                     )
@@ -771,8 +825,7 @@ object SaveAndDialogsHelper {
 
     fun showBatteryProtectionDialog(context: Context) {
         val density = context.resources.displayMetrics.density
-        val cyan = ContextCompat.getColor(context, R.color.accent_cyan)
-        val green = ContextCompat.getColor(context, R.color.accent_green)
+        val (primaryAccent, secondaryAccent) = resolveThemeAccents(context)
         val amber = ContextCompat.getColor(context, R.color.accent_amber)
         val red = ContextCompat.getColor(context, R.color.accent_red)
         val txtPrimary = ContextCompat.getColor(context, R.color.text_primary)
@@ -806,16 +859,18 @@ object SaveAndDialogsHelper {
             background = GradientDrawable().apply {
                 cornerRadius = 14f * density
                 setColor(Color.parseColor("#0D1830"))
-                setStroke((1.2f * density).toInt(), cyan)
+                setStroke((1.2f * density).toInt(), primaryAccent)
             }
         }
 
         val tvDeviceHeader = TextView(context).apply {
-            text = "📱 DISPOSITIVO DETECTADO"
+            text = "DISPOSITIVO DETECTADO"
             textSize = 11f
             letterSpacing = 0.06f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(cyan)
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(primaryAccent)
+            compoundDrawablePadding = (6 * density).toInt()
         }
         val tvDeviceName = TextView(context).apply {
             textSize = 15f
@@ -852,7 +907,13 @@ object SaveAndDialogsHelper {
         }
 
         val btnPrimaryBattery = MaterialButton(context).apply {
-            text = "⚡ 1. Permitir sin restricciones de batería"
+            text = "1. Permitir sin restricciones de batería"
+            setIconResource(R.drawable.ic_bolt)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            iconTint = ColorStateList.valueOf(darkText)
+            cornerRadius = (12 * density).toInt()
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -863,8 +924,14 @@ object SaveAndDialogsHelper {
 
         val btnVendor = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             isFocusable = true
-            setTextColor(green)
+            setTextColor(secondaryAccent)
+            setIconResource(R.drawable.ic_shield_lock)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            iconTint = ColorStateList.valueOf(secondaryAccent)
             setStrokeColor(ColorStateList.valueOf(subtleStroke))
+            cornerRadius = (12 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -873,10 +940,16 @@ object SaveAndDialogsHelper {
         }
 
         val btnAppBattery = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "⚙️ Ajustes de Batería de la App"
+            text = "Ajustes de Batería de la App"
             isFocusable = true
             setTextColor(txtPrimary)
+            setIconResource(R.drawable.ic_settings)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            iconTint = ColorStateList.valueOf(txtPrimary)
             setStrokeColor(ColorStateList.valueOf(subtleStroke))
+            cornerRadius = (12 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -885,10 +958,16 @@ object SaveAndDialogsHelper {
         }
 
         val btnAlwaysVpn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "🛡️ VPN siempre activa (Sistema)"
+            text = "VPN siempre activa (Sistema)"
             isFocusable = true
-            setTextColor(cyan)
+            setTextColor(primaryAccent)
+            setIconResource(R.drawable.ic_lock)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            iconTint = ColorStateList.valueOf(primaryAccent)
             setStrokeColor(ColorStateList.valueOf(subtleStroke))
+            cornerRadius = (12 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -898,33 +977,39 @@ object SaveAndDialogsHelper {
 
         fun refreshProfileUi() {
             val p = BatteryAndSystemHelper.detectDeviceProfile(context)
+            tvDeviceHeader.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                if (p.isTvDevice) R.drawable.ic_tv else R.drawable.ic_bolt,
+                0,
+                0,
+                0
+            )
             tvDeviceName.text = p.displayName
             tvAndroidVer.text = if (p.isTvDevice) {
-                "${p.androidVersion} • 📺 Smart TV / TV Box"
+                "${p.androidVersion} • Smart TV / TV Box"
             } else {
                 p.androidVersion
             }
 
             if (p.isIgnoringBattery) {
-                tvStatusBattery.text = "✅ Batería sin restricciones (Óptimo)"
-                tvStatusBattery.setTextColor(green)
-                btnPrimaryBattery.backgroundTintList = ColorStateList.valueOf(green)
+                tvStatusBattery.text = "Batería sin restricciones (Óptimo)"
+                tvStatusBattery.setTextColor(secondaryAccent)
+                btnPrimaryBattery.backgroundTintList = ColorStateList.valueOf(secondaryAccent)
                 btnPrimaryBattery.setTextColor(darkText)
-                btnPrimaryBattery.text = "✅ Sin restricciones de batería activo"
+                btnPrimaryBattery.text = "Sin restricciones de batería activo"
             } else {
-                tvStatusBattery.text = "⚠️ Batería optimizada (Recomendado desactivar)"
+                tvStatusBattery.text = "Batería optimizada (Recomendado desactivar)"
                 tvStatusBattery.setTextColor(amber)
-                btnPrimaryBattery.backgroundTintList = ColorStateList.valueOf(cyan)
+                btnPrimaryBattery.backgroundTintList = ColorStateList.valueOf(primaryAccent)
                 btnPrimaryBattery.setTextColor(darkText)
-                btnPrimaryBattery.text = "⚡ 1. Permitir sin restricciones de batería"
+                btnPrimaryBattery.text = "1. Permitir sin restricciones de batería"
             }
 
             val warnings = buildList {
                 if (p.isBackgroundRestricted) {
-                    add("❌ El sistema restringió el uso en segundo plano. Cámbialo en Ajustes de Batería.")
+                    add("El sistema restringió el uso en segundo plano. Cámbialo en Ajustes de Batería.")
                 }
                 if (p.isPowerSaveMode) {
-                    add("⚠️ Tienes el Ahorro de Energía del teléfono activado (puede limitar velocidad).")
+                    add("Tienes el Ahorro de Energía del teléfono activado (puede limitar velocidad).")
                 }
             }
             if (warnings.isNotEmpty()) {
@@ -937,10 +1022,10 @@ object SaveAndDialogsHelper {
 
             tvGuide.text = BatteryAndSystemHelper.getBackgroundProtectionGuide(p)
 
-            val vendorLabel = BatteryAndSystemHelper.getVendorActionButtonLabel(p.vendor)
-            if (vendorLabel != null) {
+            val rawVendorLabel = BatteryAndSystemHelper.getVendorActionButtonLabel(p.vendor)
+            if (rawVendorLabel != null) {
                 btnVendor.visibility = View.VISIBLE
-                btnVendor.text = vendorLabel
+                btnVendor.text = rawVendorLabel.replace(Regex("^[^0-9A-Za-zÁÉÍÓÚáéíóúÑñ]+"), "").trim()
             } else {
                 btnVendor.visibility = View.GONE
             }
@@ -968,31 +1053,6 @@ object SaveAndDialogsHelper {
                 .setTitle("Optimizador de Dispositivo")
                 .setView(scroll)
                 .setPositiveButton("Cerrar", null)
-        )
-    }
-
-    fun showAutoOptimizationSuggestionDialog(
-        context: Context,
-        reason: String,
-        onOpenOptimizer: () -> Unit
-    ) {
-        val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
-        val vendorHint = if (profile.vendor == BatteryAndSystemHelper.DeviceVendor.SAMSUNG) {
-            "\n\nEn Samsung puedes poner HC YONI en 'Aplicaciones nunca suspendidas' para máxima estabilidad."
-        } else {
-            ""
-        }
-
-        showDialogTvReady(
-            context,
-            MaterialAlertDialogBuilder(context)
-                .setTitle("⚡ Optimizar para ${profile.displayName}")
-                .setMessage(
-                    "$reason\n\n" +
-                        "Detectamos que tu ${profile.brand} tiene restricciones de batería activas para esta app.$vendorHint"
-                )
-                .setPositiveButton("Optimizar ahora") { _, _ -> onOpenOptimizer() }
-                .setNegativeButton("Ahora no", null)
         )
     }
 
@@ -1034,9 +1094,9 @@ object SaveAndDialogsHelper {
             $myHwid
             
             Funciones principales:
-            • Servidores en la nube sincronizados automáticamente.
+            • Servidores en la nube sincronizados en vivo.
             • Conexión mediante reconocimiento de HWID por defecto.
-            • Modo TV automático o manual para control remoto.
+            • Modo TV automático o manual con auto-conexión.
             • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
             • Modo Gaming Exclusivo: concentra 100% del internet solo en tus juegos elegidos.
             • Túnel persistente en proceso separado (:vpn) aunque cierres la app.
