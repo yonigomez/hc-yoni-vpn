@@ -24,8 +24,23 @@ object BatteryAndSystemHelper {
         OPPO_REALME,
         VIVO,
         MOTOROLA,
+        ZTE,
         ANDROID_TV,
         GENERIC
+    }
+
+    enum class PrivateDnsMode {
+        OFF,
+        AUTOMATIC,
+        CUSTOM_HOSTNAME
+    }
+
+    data class PrivateDnsInfo(
+        val mode: PrivateDnsMode,
+        val hostname: String
+    ) {
+        val isDisabled: Boolean
+            get() = mode == PrivateDnsMode.OFF
     }
 
     data class DeviceProfile(
@@ -37,10 +52,18 @@ object BatteryAndSystemHelper {
         val isTvDevice: Boolean,
         val isIgnoringBattery: Boolean,
         val isBackgroundRestricted: Boolean,
-        val isPowerSaveMode: Boolean
+        val isPowerSaveMode: Boolean,
+        val privateDns: PrivateDnsInfo
     ) {
+        val isZteOrMotorola: Boolean
+            get() = vendor == DeviceVendor.ZTE || vendor == DeviceVendor.MOTOROLA
+
         val needsAttention: Boolean
-            get() = !isIgnoringBattery || isBackgroundRestricted || isPowerSaveMode
+            get() = !isIgnoringBattery ||
+                isBackgroundRestricted ||
+                isPowerSaveMode ||
+                privateDns.mode == PrivateDnsMode.CUSTOM_HOSTNAME ||
+                (isZteOrMotorola && !privateDns.isDisabled)
     }
 
     fun isTvDevice(context: Context): Boolean {
@@ -58,8 +81,30 @@ object BatteryAndSystemHelper {
         return !hasTouch && !hasTelephony
     }
 
+    fun detectPrivateDns(context: Context): PrivateDnsInfo {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return PrivateDnsInfo(PrivateDnsMode.OFF, "")
+        }
+        return try {
+            val cr = context.contentResolver
+            val rawMode = Settings.Global.getString(cr, "private_dns_mode")?.trim()?.lowercase(Locale.US)
+            val specifier = Settings.Global.getString(cr, "private_dns_specifier")?.trim().orEmpty()
+            when (rawMode) {
+                "off" -> PrivateDnsInfo(PrivateDnsMode.OFF, "")
+                "hostname" -> PrivateDnsInfo(PrivateDnsMode.CUSTOM_HOSTNAME, specifier)
+                "opportunistic", null, "" -> PrivateDnsInfo(PrivateDnsMode.AUTOMATIC, "")
+                else -> PrivateDnsInfo(PrivateDnsMode.AUTOMATIC, specifier)
+            }
+        } catch (_: Exception) {
+            PrivateDnsInfo(PrivateDnsMode.OFF, "")
+        }
+    }
+
     fun detectDeviceProfile(context: Context): DeviceProfile {
         val rawManuf = Build.MANUFACTURER.trim()
+        val rawBrand = Build.BRAND.trim()
+        val combinedVendor = "$rawManuf $rawBrand".lowercase(Locale.US)
+
         val brand = rawManuf.replaceFirstChar {
             if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
         }.ifBlank { "Android" }
@@ -67,18 +112,18 @@ object BatteryAndSystemHelper {
         val displayName = if (model.startsWith(brand, ignoreCase = true)) model else "$brand $model"
         val isTv = isTvDevice(context)
 
-        val lowerManuf = rawManuf.lowercase(Locale.US)
         val vendor = when {
-            lowerManuf.contains("samsung") -> DeviceVendor.SAMSUNG
-            lowerManuf.contains("xiaomi") ||
-                lowerManuf.contains("redmi") ||
-                lowerManuf.contains("poco") -> DeviceVendor.XIAOMI
-            lowerManuf.contains("huawei") || lowerManuf.contains("honor") -> DeviceVendor.HUAWEI
-            lowerManuf.contains("oppo") ||
-                lowerManuf.contains("realme") ||
-                lowerManuf.contains("oneplus") -> DeviceVendor.OPPO_REALME
-            lowerManuf.contains("vivo") || lowerManuf.contains("iqoo") -> DeviceVendor.VIVO
-            lowerManuf.contains("motorola") || lowerManuf.contains("lenovo") -> DeviceVendor.MOTOROLA
+            combinedVendor.contains("samsung") -> DeviceVendor.SAMSUNG
+            combinedVendor.contains("xiaomi") ||
+                combinedVendor.contains("redmi") ||
+                combinedVendor.contains("poco") -> DeviceVendor.XIAOMI
+            combinedVendor.contains("huawei") || combinedVendor.contains("honor") -> DeviceVendor.HUAWEI
+            combinedVendor.contains("oppo") ||
+                combinedVendor.contains("realme") ||
+                combinedVendor.contains("oneplus") -> DeviceVendor.OPPO_REALME
+            combinedVendor.contains("vivo") || combinedVendor.contains("iqoo") -> DeviceVendor.VIVO
+            combinedVendor.contains("zte") || combinedVendor.contains("nubia") -> DeviceVendor.ZTE
+            combinedVendor.contains("motorola") || combinedVendor.contains("moto") || combinedVendor.contains("lenovo") -> DeviceVendor.MOTOROLA
             isTv -> DeviceVendor.ANDROID_TV
             else -> DeviceVendor.GENERIC
         }
@@ -94,7 +139,8 @@ object BatteryAndSystemHelper {
             isTvDevice = isTv,
             isIgnoringBattery = isIgnoringBatteryOptimizations(context),
             isBackgroundRestricted = isBackgroundRestricted(context),
-            isPowerSaveMode = isPowerSaveMode(context)
+            isPowerSaveMode = isPowerSaveMode(context),
+            privateDns = detectPrivateDns(context)
         )
     }
 
@@ -173,14 +219,35 @@ object BatteryAndSystemHelper {
         }
     }
 
+    fun openPrivateDnsSettings(context: Context) {
+        Toast.makeText(
+            context,
+            "Busca 'DNS privado' (en Red e internet / Más ajustes de conexión) y ponlo en 'Desactivado'",
+            Toast.LENGTH_LONG
+        ).show()
+
+        val candidates = listOf(
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                return
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun getVendorActionButtonLabel(vendor: DeviceVendor): String? {
         return when (vendor) {
-            DeviceVendor.SAMSUNG -> "🔋 2. Abrir Nunca Suspendidas (Samsung)"
-            DeviceVendor.XIAOMI -> "🚀 2. Activar Inicio Automático (Xiaomi)"
-            DeviceVendor.HUAWEI -> "🚀 2. Gestión de Inicio (Huawei)"
-            DeviceVendor.OPPO_REALME -> "🚀 2. Permitir en 2º plano (Oppo/Realme)"
-            DeviceVendor.VIVO -> "🚀 2. Permitir en 2º plano (Vivo)"
-            DeviceVendor.MOTOROLA, DeviceVendor.ANDROID_TV, DeviceVendor.GENERIC -> null
+            DeviceVendor.SAMSUNG -> "2. Abrir Nunca Suspendidas (Samsung)"
+            DeviceVendor.XIAOMI -> "2. Activar Inicio Automático (Xiaomi)"
+            DeviceVendor.HUAWEI -> "2. Gestión de Inicio (Huawei)"
+            DeviceVendor.OPPO_REALME -> "2. Permitir en 2º plano (Oppo/Realme)"
+            DeviceVendor.VIVO -> "2. Permitir en 2º plano (Vivo)"
+            DeviceVendor.MOTOROLA, DeviceVendor.ZTE, DeviceVendor.ANDROID_TV, DeviceVendor.GENERIC -> null
         }
     }
 
@@ -276,12 +343,7 @@ object BatteryAndSystemHelper {
             }
         }
 
-        val fallbackTip = if (profile.vendor == DeviceVendor.SAMSUNG) {
-            "Toca 'Batería' → elige 'Sin restricciones'"
-        } else {
-            "Toca 'Batería' → elige 'Sin restricciones'"
-        }
-        Toast.makeText(context, fallbackTip, Toast.LENGTH_LONG).show()
+        Toast.makeText(context, "Toca 'Batería' → elige 'Sin restricciones'", Toast.LENGTH_LONG).show()
         openAppBatterySettings(context)
     }
 
@@ -299,38 +361,46 @@ object BatteryAndSystemHelper {
         }
 
         val tvExtra = if (profile?.isTvDevice == true && vendor != DeviceVendor.ANDROID_TV) {
-            "\n\n📺 TV detectado: activa también el Modo TV en Ajustes si usas control remoto."
+            "\n\nTV detectado: activa el Modo TV en Ajustes si usas control remoto."
         } else {
             ""
         }
 
         val base = when (vendor) {
             DeviceVendor.SAMSUNG ->
-                "HC YONI está optimizada para funcionar sin suspenderse en todos los teléfonos. Si en tu Samsung notas cortes al apagar la pantalla o baja velocidad:\n\n" +
+                "HC YONI funciona sin suspenderse en todos los teléfonos. Si en tu Samsung notas cortes al apagar la pantalla:\n\n" +
                     "1. Toca '1. Permitir sin restricciones de batería'.\n" +
-                    "2. Toca '2. Abrir Nunca Suspendidas' (o ve a Ajustes → Cuidado del dispositivo → Batería → Límites de uso en segundo plano → Aplicaciones nunca suspendidas) y agrega HC YONI.\n" +
-                    "3. En Ajustes de la App → Batería, deja marcado 'Sin restricciones'."
+                    "2. Toca '2. Abrir Nunca Suspendidas' (Ajustes → Cuidado del dispositivo → Batería → Límites de uso en segundo plano → Aplicaciones nunca suspendidas) y agrega HC YONI.\n" +
+                    "3. Si la VPN no navega, revisa abajo que el DNS Privado esté Desactivado."
             DeviceVendor.XIAOMI ->
                 "En Xiaomi / Redmi / Poco (MIUI / HyperOS):\n\n" +
                     "1. Toca '1. Permitir sin restricciones de batería'.\n" +
                     "2. Activa 'Inicio automático' para HC YONI.\n" +
-                    "3. En aplicaciones recientes, mantén presionado HC YONI y ponle el candado 🔒."
+                    "3. En recientes, ponle candado a HC YONI.\n" +
+                    "4. Si no navega, revisa que el DNS Privado del teléfono esté Desactivado."
+            DeviceVendor.ZTE, DeviceVendor.MOTOROLA ->
+                "En celulares ${profile?.brand ?: "ZTE / Motorola"}:\n\n" +
+                    "1. IMPORTANTE: Muchos ZTE y Motorola bloquean la conexión VPN cuando 'DNS privado' está en Automático o activado. Toca abajo 'Desactivar DNS Privado del Celular' y déjalo en Desactivado.\n" +
+                    "2. Toca '1. Permitir sin restricciones de batería'.\n" +
+                    "3. En Ajustes de la App → Batería, selecciona 'Sin restricciones'."
             DeviceVendor.HUAWEI ->
                 "En Huawei / Honor:\n\n" +
                     "1. Toca '1. Permitir sin restricciones de batería'.\n" +
-                    "2. En 'Gestión de inicio', desactiva 'Administrar automáticamente' para HC YONI y marca las 3 opciones manuales."
+                    "2. En 'Gestión de inicio', desactiva 'Administrar automáticamente' para HC YONI.\n" +
+                    "3. Deja el DNS Privado del celular en Desactivado."
             DeviceVendor.OPPO_REALME, DeviceVendor.VIVO ->
                 "En Oppo / Realme / OnePlus / Vivo:\n\n" +
                     "1. Toca '1. Permitir sin restricciones de batería'.\n" +
-                    "2. Permite el inicio automático y la actividad en segundo plano sin restricciones."
+                    "2. Permite el inicio automático y actividad en segundo plano sin restricciones.\n" +
+                    "3. Deja el DNS Privado del celular en Desactivado."
             DeviceVendor.ANDROID_TV ->
                 "En Smart TV / TV Box:\n\n" +
                     "1. Toca '1. Permitir sin restricciones de batería' para evitar cortes cuando la TV entra en reposo.\n" +
-                    "2. Activa el Modo TV en Ajustes para manejar toda la pantalla con el control remoto."
-            DeviceVendor.MOTOROLA, DeviceVendor.GENERIC ->
-                "Si notas cortes al apagar la pantalla o pérdida de velocidad:\n\n" +
+                    "2. Activa el Modo TV en Ajustes para manejar todo con el control remoto."
+            DeviceVendor.GENERIC ->
+                "Si notas cortes al apagar la pantalla o la VPN conecta pero no navega:\n\n" +
                     "1. Toca '1. Permitir sin restricciones de batería'.\n" +
-                    "2. En Ajustes de la App → Batería, selecciona 'Sin restricciones'.\n" +
+                    "2. Si no conecta o no navega, toca 'Desactivar DNS Privado del Celular' y cámbialo a Desactivado.\n" +
                     "3. Opcional: activa 'VPN siempre activa' en Ajustes VPN."
         }
         return base + tvExtra
