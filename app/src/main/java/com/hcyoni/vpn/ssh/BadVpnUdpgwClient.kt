@@ -35,12 +35,14 @@ class BadVpnUdpgwClient(
     )
 
     private data class FlowEntry(
+        val key: FlowKey,
         val conid: Int,
         val atyp: Int,
         val udpSocket: DatagramSocket,
         val clientAddr: SocketAddress,
         val socksAddrHeader: ByteArray,
-        val needsRebind: AtomicBoolean
+        val needsRebind: AtomicBoolean,
+        val lastUsedMs: AtomicLong = AtomicLong(System.currentTimeMillis())
     )
 
     private val lock = Any()
@@ -90,6 +92,8 @@ class BadVpnUdpgwClient(
         var entry = conidByKey[key]?.let { flowsByConId[it] }
         if (entry == null) {
             entry = allocateFlow(key, atyp, udpSocket, clientAddr, socksAddrHeader)
+        } else {
+            entry.lastUsedMs.set(System.currentTimeMillis())
         }
 
         val isIpv6 = dstAddress is Inet6Address
@@ -117,7 +121,6 @@ class BadVpnUdpgwClient(
 
         onBytesTx(payload.size.toLong())
 
-        // Si la cola se llena por un microcorte de 4G, descartamos el paquete viejo para no generar 999+
         if (!sendQueue.offer(frame)) {
             sendQueue.poll()
             sendQueue.offer(frame)
@@ -125,17 +128,14 @@ class BadVpnUdpgwClient(
     }
 
     fun unregisterSocket(udpSocket: DatagramSocket) {
-        val toRemove = flowsByConId.values.filter { it.udpSocket == udpSocket }
-        for (entry in toRemove) {
-            if (flowsByConId.remove(entry.conid) != null) {
-                freeConIds.offerLast(entry.conid)
+        synchronized(flowsByConId) {
+            val toRemove = flowsByConId.values.filter { it.udpSocket == udpSocket }
+            for (entry in toRemove) {
+                conidByKey.remove(entry.key)
+                if (flowsByConId.remove(entry.conid) != null) {
+                    freeConIds.offerLast(entry.conid)
+                }
             }
-        }
-        val keysToRemove = conidByKey.entries
-            .filter { flowsByConId[it.value] == null }
-            .map { it.key }
-        for (k in keysToRemove) {
-            conidByKey.remove(k)
         }
     }
 
@@ -172,9 +172,8 @@ class BadVpnUdpgwClient(
                         val out = outputStream
                         if (out != null) {
                             out.write(frame)
-                            // Enviar en lote todo lo que ya esté listo en cola antes de hacer flush
                             var batched = 0
-                            while (batched < 16) {
+                            while (batched < 24) {
                                 val next = sendQueue.poll() ?: break
                                 out.write(next)
                                 batched++
@@ -212,32 +211,53 @@ class BadVpnUdpgwClient(
     ): FlowEntry {
         synchronized(flowsByConId) {
             conidByKey[key]?.let { existingId ->
-                flowsByConId[existingId]?.let { return it }
+                flowsByConId[existingId]?.let {
+                    it.lastUsedMs.set(System.currentTimeMillis())
+                    return it
+                }
             }
 
-            // Reutilizar un slot cerrado con REBIND para nunca superar --max-connections-for-client en la VPS
+            // Liberar primero flujos UDP inactivos (>45s) para no saturar el máximo de la VPS
+            val now = System.currentTimeMillis()
+            val expired = flowsByConId.values.filter {
+                it.udpSocket.isClosed || (now - it.lastUsedMs.get()) > FLOW_IDLE_MS
+            }
+            for (old in expired) {
+                conidByKey.remove(old.key)
+                if (flowsByConId.remove(old.conid) != null) {
+                    freeConIds.offerLast(old.conid)
+                }
+            }
+
             val recycled = freeConIds.pollFirst()
             if (recycled != null) {
-                val entry = FlowEntry(recycled, atyp, udpSocket, clientAddr, socksAddrHeader, AtomicBoolean(true))
+                val entry = FlowEntry(
+                    key, recycled, atyp, udpSocket, clientAddr, socksAddrHeader, AtomicBoolean(true)
+                )
                 flowsByConId[recycled] = entry
                 conidByKey[key] = recycled
                 return entry
             }
 
-            var chosen = 1
-            repeat(64) {
-                val id = (Math.floorMod(nextConId.getAndIncrement(), 64)) + 1
+            repeat(MAX_FLOW_SLOTS) {
+                val id = (Math.floorMod(nextConId.getAndIncrement(), MAX_FLOW_SLOTS)) + 1
                 if (!flowsByConId.containsKey(id)) {
-                    chosen = id
-                    val entry = FlowEntry(chosen, atyp, udpSocket, clientAddr, socksAddrHeader, AtomicBoolean(false))
-                    flowsByConId[chosen] = entry
-                    conidByKey[key] = chosen
+                    val entry = FlowEntry(
+                        key, id, atyp, udpSocket, clientAddr, socksAddrHeader, AtomicBoolean(false)
+                    )
+                    flowsByConId[id] = entry
+                    conidByKey[key] = id
                     return entry
                 }
             }
 
-            chosen = (Math.floorMod(nextConId.getAndIncrement(), 64)) + 1
-            val entry = FlowEntry(chosen, atyp, udpSocket, clientAddr, socksAddrHeader, AtomicBoolean(true))
+            // Reemplazar el flujo menos reciente si todos los slots están llenos
+            val oldest = flowsByConId.values.minByOrNull { it.lastUsedMs.get() }
+            val chosen = oldest?.conid ?: ((Math.floorMod(nextConId.getAndIncrement(), MAX_FLOW_SLOTS)) + 1)
+            oldest?.let { conidByKey.remove(it.key) }
+            val entry = FlowEntry(
+                key, chosen, atyp, udpSocket, clientAddr, socksAddrHeader, AtomicBoolean(true)
+            )
             flowsByConId[chosen] = entry
             conidByKey[key] = chosen
             return entry
@@ -275,10 +295,11 @@ class BadVpnUdpgwClient(
 
                 val chIn = DataInputStream(ch.inputStream)
                 val chOut = ch.outputStream
-                ch.connect(4_000)
+                ch.connect(3_500)
 
                 channel = ch
                 outputStream = chOut
+                lastFailureMs.set(0L)
 
                 if (loggedConnected.compareAndSet(false, true)) {
                     onLog("Motor Juegos / UDP listo (BadVPN UDPGW puerto $udpgwPort)", LogLevel.SUCCESS)
@@ -290,7 +311,7 @@ class BadVpnUdpgwClient(
                 val prev = lastFailureMs.getAndSet(System.currentTimeMillis())
                 if (!silentIfFail && prev == 0L) {
                     onLog(
-                        "UDPGW puerto $udpgwPort no disponible en esta VPS (${e.message ?: "cerrado"})",
+                        "UDPGW puerto $udpgwPort no disponible (${e.message ?: "cerrado"})",
                         LogLevel.WARN
                     )
                 }
@@ -338,6 +359,7 @@ class BadVpnUdpgwClient(
                         unregisterSocket(entry.udpSocket)
                         continue
                     }
+                    entry.lastUsedMs.set(System.currentTimeMillis())
 
                     val udpPayloadSize = frameLen - payloadOffset
                     onBytesRx(udpPayloadSize.toLong())
@@ -396,5 +418,7 @@ class BadVpnUdpgwClient(
         private const val FLAG_KEEPALIVE = 1 shl 0
         private const val FLAG_REBIND = 1 shl 1
         private const val FLAG_IPV6 = 1 shl 3
+        private const val MAX_FLOW_SLOTS = 96
+        private const val FLOW_IDLE_MS = 45_000L
     }
 }
