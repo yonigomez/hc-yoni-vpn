@@ -18,6 +18,7 @@ object ConfigStore {
     private const val KEY_USER_PICKED_THEME = "user_picked_theme"
     private const val KEY_SEEN_NOTICES = "seen_notice_ids"
     private const val KEY_TV_MODE = "tv_mode_enabled"
+    private const val KEY_PROMPTED_ZTE_MOTO_DNS = "prompted_zte_moto_dns"
 
     private const val FILE_ACTIVE_CONFIG = "active_config.json"
     private const val FILE_LAST_CONNECTED = "vpn_last_connected.flag"
@@ -89,6 +90,22 @@ object ConfigStore {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_TV_MODE, enabled)
+            .apply()
+    }
+
+    fun hasPromptedZteMotoDns(context: Context): Boolean {
+        return try {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PROMPTED_ZTE_MOTO_DNS, false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun markPromptedZteMotoDns(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PROMPTED_ZTE_MOTO_DNS, true)
             .apply()
     }
 
