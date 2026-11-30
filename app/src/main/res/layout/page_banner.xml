@@ -39,18 +39,9 @@
         android:background="@drawable/bg_cyber_banner_frame"
         android:padding="8dp">
 
-        <androidx.core.widget.NestedScrollView
-            android:id="@+id/scrollBannerPage"
+        <WebView
+            android:id="@+id/webBannerPage"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true"
-            android:overScrollMode="ifContentScrolls"
-            android:scrollbars="vertical">
-
-            <WebView
-                android:id="@+id/webBannerPage"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-        </androidx.core.widget.NestedScrollView>
+            android:layout_height="match_parent" />
     </LinearLayout>
 </LinearLayout>
