@@ -9,9 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -645,9 +647,13 @@ object SaveAndDialogsHelper {
             isFocusable = true
         }
 
-        val batteryOk = BatteryAndSystemHelper.isIgnoringBatteryOptimizations(context)
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
         val btnBattery = MaterialButton(context).apply {
-            text = if (batteryOk) "✅ No suspender aplicación (Activo)" else "⚠️ Activar: No suspender aplicación"
+            text = if (!profile.needsAttention) {
+                "✅ Optimizado (${profile.brand})"
+            } else {
+                "⚠️ Optimizar para ${profile.brand}"
+            }
             isFocusable = true
             setOnClickListener { showBatteryProtectionDialog(context) }
         }
@@ -670,7 +676,7 @@ object SaveAndDialogsHelper {
             swReconnect,
             swBoot,
             swIpv6,
-            sectionHeader("PROTECCIÓN DEL SISTEMA"),
+            sectionHeader("DETECTOR Y OPTIMIZACIÓN DEL EQUIPO"),
             btnBattery,
             btnAlwaysVpn
         ).forEach { box.addView(it) }
@@ -705,12 +711,225 @@ object SaveAndDialogsHelper {
     }
 
     fun showBatteryProtectionDialog(context: Context) {
+        val density = context.resources.displayMetrics.density
+        val cyan = ContextCompat.getColor(context, R.color.accent_cyan)
+        val green = ContextCompat.getColor(context, R.color.accent_green)
+        val amber = ContextCompat.getColor(context, R.color.accent_amber)
+        val red = ContextCompat.getColor(context, R.color.accent_red)
+        val txtPrimary = ContextCompat.getColor(context, R.color.text_primary)
+        val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+        val darkText = ContextCompat.getColor(context, R.color.bg_primary)
+        val strokeColor = ContextCompat.getColor(context, R.color.stroke_subtle)
+
+        val scroll = ScrollView(context)
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (18 * density).toInt(),
+                (14 * density).toInt(),
+                (18 * density).toInt(),
+                (10 * density).toInt()
+            )
+        }
+
+        val infoCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (14 * density).toInt(),
+                (12 * density).toInt(),
+                (14 * density).toInt(),
+                (12 * density).toInt()
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (12 * density).toInt() }
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#0D1830"))
+                setStroke((1.2f * density).toInt(), cyan)
+            }
+        }
+
+        val tvDeviceHeader = TextView(context).apply {
+            text = "📱 DISPOSITIVO DETECTADO"
+            textSize = 11f
+            letterSpacing = 0.06f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(cyan)
+        }
+        val tvDeviceName = TextView(context).apply {
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(txtPrimary)
+            setPadding(0, (4 * density).toInt(), 0, (2 * density).toInt())
+        }
+        val tvAndroidVer = TextView(context).apply {
+            textSize = 12f
+            setTextColor(txtSecondary)
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+        val tvStatusBattery = TextView(context).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val tvStatusExtra = TextView(context).apply {
+            textSize = 12f
+            setPadding(0, (4 * density).toInt(), 0, 0)
+            visibility = View.GONE
+        }
+
+        infoCard.addView(tvDeviceHeader)
+        infoCard.addView(tvDeviceName)
+        infoCard.addView(tvAndroidVer)
+        infoCard.addView(tvStatusBattery)
+        infoCard.addView(tvStatusExtra)
+
+        val tvGuide = TextView(context).apply {
+            textSize = 13f
+            setTextColor(txtPrimary)
+            setLineSpacing(4f, 1f)
+            setPadding(0, 0, 0, (14 * density).toInt())
+        }
+
+        val btnPrimaryBattery = MaterialButton(context).apply {
+            text = "⚡ 1. Permitir sin restricciones de batería"
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * density).toInt() }
+            setOnClickListener { BatteryAndSystemHelper.requestIgnoreBatteryOptimization(context) }
+        }
+
+        val btnVendor = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            isFocusable = true
+            setTextColor(green)
+            strokeColor = ColorStateList.valueOf(strokeColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * density).toInt() }
+            setOnClickListener { BatteryAndSystemHelper.openVendorBackgroundSettings(context) }
+        }
+
+        val btnAppBattery = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "⚙️ Ajustes de Batería de la App"
+            isFocusable = true
+            setTextColor(txtPrimary)
+            strokeColor = ColorStateList.valueOf(strokeColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * density).toInt() }
+            setOnClickListener { BatteryAndSystemHelper.openAppBatterySettings(context) }
+        }
+
+        val btnAlwaysVpn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "🛡️ VPN siempre activa (Sistema)"
+            isFocusable = true
+            setTextColor(cyan)
+            strokeColor = ColorStateList.valueOf(strokeColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { BatteryAndSystemHelper.openVpnSystemSettings(context) }
+        }
+
+        fun refreshProfileUi() {
+            val p = BatteryAndSystemHelper.detectDeviceProfile(context)
+            tvDeviceName.text = p.displayName
+            tvAndroidVer.text = if (p.isTvDevice) {
+                "${p.androidVersion} • 📺 Smart TV / TV Box"
+            } else {
+                p.androidVersion
+            }
+
+            if (p.isIgnoringBattery) {
+                tvStatusBattery.text = "✅ Batería sin restricciones (Óptimo)"
+                tvStatusBattery.setTextColor(green)
+                btnPrimaryBattery.backgroundTintList = ColorStateList.valueOf(green)
+                btnPrimaryBattery.setTextColor(darkText)
+                btnPrimaryBattery.text = "✅ Sin restricciones de batería activo"
+            } else {
+                tvStatusBattery.text = "⚠️ Batería optimizada (Recomendado desactivar)"
+                tvStatusBattery.setTextColor(amber)
+                btnPrimaryBattery.backgroundTintList = ColorStateList.valueOf(cyan)
+                btnPrimaryBattery.setTextColor(darkText)
+                btnPrimaryBattery.text = "⚡ 1. Permitir sin restricciones de batería"
+            }
+
+            val warnings = buildList {
+                if (p.isBackgroundRestricted) {
+                    add("❌ El sistema restringió el uso en segundo plano. Cámbialo en Ajustes de Batería.")
+                }
+                if (p.isPowerSaveMode) {
+                    add("⚠️ Tienes el Ahorro de Energía del teléfono activado (puede limitar velocidad).")
+                }
+            }
+            if (warnings.isNotEmpty()) {
+                tvStatusExtra.visibility = View.VISIBLE
+                tvStatusExtra.text = warnings.joinToString("\n")
+                tvStatusExtra.setTextColor(if (p.isBackgroundRestricted) red else amber)
+            } else {
+                tvStatusExtra.visibility = View.GONE
+            }
+
+            tvGuide.text = BatteryAndSystemHelper.getBackgroundProtectionGuide(p)
+
+            val vendorLabel = BatteryAndSystemHelper.getVendorActionButtonLabel(p.vendor)
+            if (vendorLabel != null) {
+                btnVendor.visibility = View.VISIBLE
+                btnVendor.text = vendorLabel
+            } else {
+                btnVendor.visibility = View.GONE
+            }
+        }
+
+        refreshProfileUi()
+
+        root.addView(infoCard)
+        root.addView(tvGuide)
+        root.addView(btnPrimaryBattery)
+        root.addView(btnVendor)
+        root.addView(btnAppBattery)
+        root.addView(btnAlwaysVpn)
+        scroll.addView(root)
+
+        scroll.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) {
+                scroll.post { refreshProfileUi() }
+            }
+        }
+
         MaterialAlertDialogBuilder(context)
-            .setTitle("Protección Sin Suspensión")
-            .setMessage(BatteryAndSystemHelper.getBackgroundProtectionGuide())
-            .setPositiveButton("Sin restricciones") { _, _ -> BatteryAndSystemHelper.requestIgnoreBatteryOptimization(context) }
-            .setNeutralButton("VPN siempre activa") { _, _ -> BatteryAndSystemHelper.openVpnSystemSettings(context) }
-            .setNegativeButton("Ajustes app") { _, _ -> BatteryAndSystemHelper.openAppBatterySettings(context) }
+            .setTitle("Optimizador de Dispositivo")
+            .setView(scroll)
+            .setPositiveButton("Cerrar", null)
+            .show()
+    }
+
+    fun showAutoOptimizationSuggestionDialog(
+        context: Context,
+        reason: String,
+        onOpenOptimizer: () -> Unit
+    ) {
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
+        val vendorHint = if (profile.vendor == BatteryAndSystemHelper.DeviceVendor.SAMSUNG) {
+            "\n\nEn Samsung puedes poner HC YONI en 'Aplicaciones nunca suspendidas' para máxima estabilidad."
+        } else {
+            ""
+        }
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle("⚡ Optimizar para ${profile.displayName}")
+            .setMessage(
+                "$reason\n\n" +
+                    "Detectamos que tu ${profile.brand} tiene restricciones de batería activas para esta app.$vendorHint"
+            )
+            .setPositiveButton("Optimizar ahora") { _, _ -> onOpenOptimizer() }
+            .setNegativeButton("Ahora no", null)
             .show()
     }
 
@@ -737,10 +956,14 @@ object SaveAndDialogsHelper {
     }
 
     fun showUsageCreditsDialog(context: Context, myHwid: String, onCopyPhone: () -> Unit) {
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
         val msg = """
             Aplicación: HC YONI VPN
             Creador: Jonathan Gastón Gómez
             WhatsApp / Soporte: +54 9 3873 063499
+            
+            Equipo detectado:
+            ${profile.displayName} • ${profile.androidVersion}
             
             Tu identificador HWID único:
             $myHwid
