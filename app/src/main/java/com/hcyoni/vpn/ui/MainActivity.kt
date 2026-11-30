@@ -20,10 +20,13 @@ import android.text.Spanned
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.ForegroundColorSpan
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -33,6 +36,7 @@ import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -91,9 +95,11 @@ class MainActivity : AppCompatActivity() {
     private var tabPages: List<TabPageItem> = emptyList()
     private var pagerAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
     private var showingBannerTab = false
+    private var tabOrderTvMode = false
     private var syncedDuringCurrentVpn = false
     private var lastPanelSyncMs = 0L
     private var promptedAutoOptimizerThisSession = false
+    private var tvFocusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
 
     private var pendingExportConfig: VpnConfig? = null
     private var pendingExportPassword: String = ""
@@ -165,12 +171,19 @@ class MainActivity : AppCompatActivity() {
         initPayloadControls()
         initHostAutoParser()
         initClickEvents()
+        initTvNavigationHooks()
 
         panelData = PanelRepository.loadCached(this)
         applySavedTheme()
 
-        val initialConfig = reconcileConfigWithTunnel(ConfigStore.loadConfig(this))
+        val tvAutoOn = ConfigStore.isTvModeEnabled(this)
+        var initialConfig = reconcileConfigWithTunnel(ConfigStore.loadConfig(this))
+        if (tvAutoOn && !initialConfig.usePanelMode && !initialConfig.hasAnyLock() && initialConfig.sshHost.isBlank()) {
+            initialConfig = initialConfig.copy(usePanelMode = true)
+            ConfigStore.saveConfig(this, initialConfig)
+        }
         applyConfigToUi(initialConfig)
+        applyTvModeUi(focusDefaultOnEnable = tvAutoOn)
 
         subscribeVpnFlows()
         handleIncomingIntent(intent)
@@ -180,7 +193,6 @@ class MainActivity : AppCompatActivity() {
             PanelUiHelper.showUnreadNoticesIfAny(this, panelData.notices)
         }
 
-        // Sincronización silenciosa inmediata al iniciar
         refreshPanelDataFromNetwork(silent = true)
     }
 
@@ -226,6 +238,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateDeviceOptimizerButtonLabel()
+        applyTvModeUi(focusDefaultOnEnable = false)
 
         val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
         if (profile.isBackgroundRestricted && !promptedAutoOptimizerThisSession && !hasMandatoryUpdate()) {
@@ -240,8 +253,100 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        TvModeHelper.detachWindowFocusHighlighter(window, tvFocusListener)
+        tvFocusListener = null
         bannerBinding.webBannerPage.stopLoading()
         super.onDestroy()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            if (binding.drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                binding.drawerLayout.closeDrawer(GravityCompat.START)
+            } else {
+                binding.drawerLayout.openDrawer(GravityCompat.START)
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun initTvNavigationHooks() {
+        binding.drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerOpened(drawerView: View) {
+                if (ConfigStore.isTvModeEnabled(this@MainActivity)) {
+                    binding.btnDrawerStore.post { binding.btnDrawerStore.requestFocus() }
+                }
+            }
+
+            override fun onDrawerClosed(drawerView: View) {
+                if (ConfigStore.isTvModeEnabled(this@MainActivity)) {
+                    binding.btnConnectToggle.post { binding.btnConnectToggle.requestFocus() }
+                }
+            }
+        })
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (binding.drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                    binding.drawerLayout.closeDrawer(GravityCompat.START)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
+    }
+
+    private fun applyTvModeUi(focusDefaultOnEnable: Boolean = false) {
+        val tvOn = ConfigStore.isTvModeEnabled(this)
+        binding.btnDrawerTvMode.text = if (tvOn) {
+            "📺 Modo TV (Control Remoto): Activado"
+        } else {
+            "📺 Modo TV (Control Remoto): Apagado"
+        }
+        binding.tvModeGuideBar.visibility = if (tvOn) View.VISIBLE else View.GONE
+
+        TvModeHelper.prepareInteractiveHierarchy(binding.root, tvOn)
+        TvModeHelper.prepareInteractiveHierarchy(connBinding.root, tvOn)
+        TvModeHelper.prepareInteractiveHierarchy(payloadBinding.root, tvOn)
+        TvModeHelper.prepareInteractiveHierarchy(logsBinding.root, tvOn)
+        TvModeHelper.prepareInteractiveHierarchy(binding.tabLayout, tvOn)
+
+        if (tvOn != tabOrderTvMode) {
+            updateFileBannerTab(lastBannerContent)
+        }
+
+        if (tvOn) {
+            if (tvFocusListener == null) {
+                tvFocusListener = TvModeHelper.attachWindowFocusHighlighter(
+                    window = window,
+                    context = this,
+                    isEnabledProvider = { ConfigStore.isTvModeEnabled(this) }
+                ) { _, label ->
+                    binding.tvModeFocusedLabel.text = "📍 Marcado: $label"
+                }
+            }
+            if (focusDefaultOnEnable) {
+                binding.root.post {
+                    val firstServer = connBinding.llPanelServersList.getChildAt(0)
+                    if (connBinding.cardPanelServers.visibility == View.VISIBLE && firstServer != null) {
+                        firstServer.requestFocus()
+                    } else {
+                        binding.btnConnectToggle.requestFocus()
+                    }
+                }
+            }
+        } else {
+            TvModeHelper.clearAllHighlights(binding.root)
+        }
+    }
+
+    private fun showAlertTvReady(builder: MaterialAlertDialogBuilder) {
+        val dialog = builder.create()
+        dialog.show()
+        TvModeHelper.enhanceDialog(this, dialog)
     }
 
     private fun hasMandatoryUpdate(): Boolean {
@@ -426,17 +531,18 @@ class MainActivity : AppCompatActivity() {
 
         VpnStateBus.syncFromDisk(this, onlyLogs = false)
         if (isVpnActiveNow()) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("VPN actualmente conectada")
-                .setMessage("La VPN está encendida. ¿Deseas desconectarla para importar este nuevo servidor?")
-                .setPositiveButton("Desconectar e importar") { _, _ ->
-                    startService(Intent(this, HcYoniVpnService::class.java).apply {
-                        action = HcYoniVpnService.ACTION_DISCONNECT
-                    })
-                    proceedImportContent(raw)
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
+            showAlertTvReady(
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("VPN actualmente conectada")
+                    .setMessage("La VPN está encendida. ¿Deseas desconectarla para importar este nuevo servidor?")
+                    .setPositiveButton("Desconectar e importar") { _, _ ->
+                        startService(Intent(this, HcYoniVpnService::class.java).apply {
+                            action = HcYoniVpnService.ACTION_DISCONNECT
+                        })
+                        proceedImportContent(raw)
+                    }
+                    .setNegativeButton("Cancelar", null)
+            )
         } else {
             proceedImportContent(raw)
         }
@@ -467,10 +573,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildTabList(includeBanner: Boolean): List<TabPageItem> {
         val list = mutableListOf<TabPageItem>()
-        if (includeBanner) {
-            list.add(TabPageItem(ID_BANNER, "Banner", bannerBinding.root))
+        val tvOn = ConfigStore.isTvModeEnabled(this)
+        if (tvOn) {
+            list.add(TabPageItem(ID_CONN, "Conexión", connBinding.root))
+            if (includeBanner) {
+                list.add(TabPageItem(ID_BANNER, "Banner", bannerBinding.root))
+            }
+        } else {
+            if (includeBanner) {
+                list.add(TabPageItem(ID_BANNER, "Banner", bannerBinding.root))
+            }
+            list.add(TabPageItem(ID_CONN, "Conexión", connBinding.root))
         }
-        list.add(TabPageItem(ID_CONN, "Conexión", connBinding.root))
         list.add(TabPageItem(ID_PAYLOAD, "Payload", payloadBinding.root))
         list.add(TabPageItem(ID_LOGS, "Registro", logsBinding.root))
         return list
@@ -478,6 +592,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initSwipePages() {
         showingBannerTab = false
+        tabOrderTvMode = ConfigStore.isTvModeEnabled(this)
         tabPages = buildTabList(includeBanner = false)
 
         val adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -511,6 +626,7 @@ class MainActivity : AppCompatActivity() {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
+                TvModeHelper.prepareInteractiveHierarchy(page, ConfigStore.isTvModeEnabled(this@MainActivity))
             }
         }
 
@@ -520,6 +636,9 @@ class MainActivity : AppCompatActivity() {
         TabLayoutMediator(binding.tabLayout, binding.viewPager) { tab, pos ->
             tab.text = tabPages.getOrNull(pos)?.title.orEmpty()
         }.attach()
+        binding.tabLayout.post {
+            TvModeHelper.prepareInteractiveHierarchy(binding.tabLayout, ConfigStore.isTvModeEnabled(this))
+        }
     }
 
     private fun initPayloadControls() {
@@ -536,6 +655,7 @@ class MainActivity : AppCompatActivity() {
             val chip = Chip(this).apply {
                 text = tag
                 isCheckable = false
+                isFocusable = true
                 setTextColor(cyan)
                 chipBackgroundColor = ColorStateList.valueOf(bg)
                 chipStrokeColor = ColorStateList.valueOf(stroke)
@@ -622,14 +742,15 @@ class MainActivity : AppCompatActivity() {
         }
         connBinding.btnModeManual.setOnClickListener {
             if (activeConfig.usePanelMode && activeConfig.selectedPanelServerId.isNotBlank()) {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("🔒 Host / IP Manual bloqueado")
-                    .setMessage(
-                        "Estás usando un servidor del Panel. El apartado Host / IP Manual permanece bloqueado hasta que borres la configuración del servidor actual."
-                    )
-                    .setPositiveButton("Entendido", null)
-                    .setNeutralButton("Borrar configuración") { _, _ -> askClearConfig() }
-                    .show()
+                showAlertTvReady(
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("🔒 Host / IP Manual bloqueado")
+                        .setMessage(
+                            "Estás usando un servidor del Panel. El apartado Host / IP Manual permanece bloqueado hasta que borres la configuración del servidor actual."
+                        )
+                        .setPositiveButton("Entendido", null)
+                        .setNeutralButton("Borrar configuración") { _, _ -> askClearConfig() }
+                )
                 return@setOnClickListener
             }
             val updated = collectConfigFromUi().copy(
@@ -665,6 +786,21 @@ class MainActivity : AppCompatActivity() {
         binding.btnDrawerNotices.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             PanelUiHelper.showNoticesListDialog(this, "📢 Avisos del Panel", panelData.notices)
+        }
+        binding.btnDrawerTvMode.setOnClickListener {
+            val newTvState = !ConfigStore.isTvModeEnabled(this)
+            ConfigStore.setTvModeEnabled(this, newTvState)
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            if (newTvState && !activeConfig.hasAnyLock() && !activeConfig.usePanelMode) {
+                val updated = collectConfigFromUi().copy(usePanelMode = true)
+                ConfigStore.saveConfig(this, updated)
+                applyConfigToUi(updated)
+            }
+            applyTvModeUi(focusDefaultOnEnable = newTvState)
+            showMsg(
+                if (newTvState) "Modo TV activado • Servidores del Panel primero"
+                else "Modo TV desactivado"
+            )
         }
         binding.btnDrawerGamingMode.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
@@ -708,6 +844,7 @@ class MainActivity : AppCompatActivity() {
             SaveAndDialogsHelper.showFullSettingsDialog(this, current) { updated ->
                 ConfigStore.saveConfig(this, updated)
                 applyConfigToUi(updated)
+                applyTvModeUi(focusDefaultOnEnable = ConfigStore.isTvModeEnabled(this))
                 showMsg("Ajustes guardados")
             }
         }
@@ -850,25 +987,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun askClearConfig() {
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Borrar configuración actual")
-            .setMessage("¿Deseas borrar el servidor, payload y candados actuales para empezar de cero?")
-            .setPositiveButton("Sí, borrar") { _, _ ->
-                if (VpnStateBus.state.value != VpnState.DISCONNECTED) {
-                    startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
+        showAlertTvReady(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Borrar configuración actual")
+                .setMessage("¿Deseas borrar el servidor, payload y candados actuales para empezar de cero?")
+                .setPositiveButton("Sí, borrar") { _, _ ->
+                    if (VpnStateBus.state.value != VpnState.DISCONNECTED) {
+                        startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
+                    }
+                    val blank = VpnConfig(
+                        usePanelMode = activeConfig.usePanelMode || ConfigStore.isTvModeEnabled(this),
+                        selectedPanelServerId = "",
+                        useHwidWhenEmpty = true,
+                        creatorTag = panelData.creatorTag
+                    )
+                    ConfigStore.saveConfig(this, blank)
+                    applyConfigToUi(blank)
+                    showMsg("Configuración borrada • Host / IP Manual desbloqueado")
                 }
-                val blank = VpnConfig(
-                    usePanelMode = activeConfig.usePanelMode,
-                    selectedPanelServerId = "",
-                    useHwidWhenEmpty = true,
-                    creatorTag = panelData.creatorTag
-                )
-                ConfigStore.saveConfig(this, blank)
-                applyConfigToUi(blank)
-                showMsg("Configuración borrada • Host / IP Manual desbloqueado")
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+                .setNegativeButton("Cancelar", null)
+        )
     }
 
     private fun switchToConnectionTab() {
@@ -988,6 +1126,10 @@ class MainActivity : AppCompatActivity() {
                     servers,
                     config.selectedPanelServerId
                 ) { chosen -> onPanelServerClicked(chosen) }
+                TvModeHelper.prepareInteractiveHierarchy(
+                    connBinding.llPanelServersList,
+                    ConfigStore.isTvModeEnabled(this)
+                )
             }
         } else {
             connBinding.btnModeManual.backgroundTintList = ColorStateList.valueOf(cyan)
@@ -1169,6 +1311,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateFileBannerTab(fileBanner: String) {
         val hasBanner = fileBanner.isNotEmpty()
+        val tvOn = ConfigStore.isTvModeEnabled(this)
         val changedContent = fileBanner != lastBannerContent && hasBanner
         lastBannerContent = fileBanner
 
@@ -1177,16 +1320,16 @@ class MainActivity : AppCompatActivity() {
             SaveAndDialogsHelper.renderHtmlIntoWebView(bannerBinding.webBannerPage, fileBanner)
         }
 
-        if (hasBanner != showingBannerTab) {
+        if (hasBanner != showingBannerTab || tvOn != tabOrderTvMode) {
             showingBannerTab = hasBanner
+            tabOrderTvMode = tvOn
             tabPages = buildTabList(includeBanner = hasBanner)
             pagerAdapter?.notifyDataSetChanged()
-            if (hasBanner) {
-                binding.viewPager.post { binding.viewPager.setCurrentItem(0, true) }
-            } else {
-                binding.viewPager.post { binding.viewPager.setCurrentItem(0, false) }
+            binding.tabLayout.post {
+                TvModeHelper.prepareInteractiveHierarchy(binding.tabLayout, tvOn)
             }
-        } else if (hasBanner && changedContent) {
+            binding.viewPager.post { binding.viewPager.setCurrentItem(0, false) }
+        } else if (hasBanner && changedContent && !tvOn) {
             binding.viewPager.post { binding.viewPager.setCurrentItem(0, true) }
         }
     }
