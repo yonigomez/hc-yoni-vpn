@@ -11,7 +11,7 @@
         android:orientation="vertical"
         android:padding="14dp">
 
-        <!-- Selector simétrico: Servidores Panel vs Host / IP Manual -->
+        <!-- Selector simétrico HD: Servidores Panel vs Host / IP Manual -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -31,12 +31,17 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="44dp"
-                android:text="🌐 Servidores Panel"
+                android:text="Servidores Panel"
                 android:textColor="@color/bg_primary"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 app:backgroundTint="@color/accent_cyan"
                 app:cornerRadius="12dp"
+                app:icon="@drawable/ic_cloud_server"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="16dp"
+                app:iconTint="@color/bg_primary"
                 app:strokeColor="@color/stroke_subtle"
                 app:strokeWidth="1.2dp" />
 
@@ -51,10 +56,15 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="44dp"
-                android:text="✏️ Host / IP Manual"
+                android:text="Host / IP Manual"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
                 app:cornerRadius="12dp"
+                app:icon="@drawable/ic_edit"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="16dp"
+                app:iconTint="@color/text_primary"
                 app:strokeColor="@color/stroke_subtle"
                 app:strokeWidth="1.2dp" />
         </LinearLayout>
@@ -77,12 +87,22 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
+                <ImageView
+                    android:id="@+id/ivSectionServersIcon"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="Servidores"
+                    android:src="@drawable/ic_cloud_server"
+                    app:tint="@color/accent_cyan" />
+
                 <TextView
+                    android:id="@+id/tvSectionServersTitle"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:letterSpacing="0.06"
-                    android:text="🌐 SERVIDORES DISPONIBLES"
+                    android:text="SERVIDORES DISPONIBLES"
                     android:textColor="@color/accent_cyan"
                     android:textSize="11.5sp"
                     android:textStyle="bold" />
@@ -98,6 +118,12 @@
                     android:text="Actualizar"
                     android:textColor="@color/accent_green"
                     android:textSize="11.5sp"
+                    app:cornerRadius="10dp"
+                    app:icon="@drawable/ic_refresh"
+                    app:iconGravity="textStart"
+                    app:iconPadding="4dp"
+                    app:iconSize="14dp"
+                    app:iconTint="@color/accent_green"
                     app:strokeColor="@color/stroke_subtle" />
             </LinearLayout>
 
@@ -138,25 +164,46 @@
             android:orientation="vertical"
             android:padding="16dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                android:letterSpacing="0.08"
-                android:text="⚡ CREDENCIALES Y SERVIDOR"
-                android:textColor="@color/accent_cyan"
-                android:textSize="11.5sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/ivSectionSshIcon"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="Credenciales"
+                    android:src="@drawable/ic_bolt"
+                    app:tint="@color/accent_cyan" />
+
+                <TextView
+                    android:id="@+id/tvSectionSshTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.08"
+                    android:text="CREDENCIALES Y SERVIDOR"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvLockNoticeSsh"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                android:text="🔒 Servidor protegido por el creador"
+                android:drawablePadding="6dp"
+                android:gravity="center_vertical"
+                android:text="Servidor protegido por el creador"
                 android:textColor="@color/accent_amber"
                 android:textSize="12sp"
-                android:visibility="gone" />
+                android:visibility="gone"
+                app:drawableStartCompat="@drawable/ic_lock"
+                app:drawableTint="@color/accent_amber" />
 
             <com.google.android.material.textfield.TextInputLayout
                 android:id="@+id/tilProfileName"
@@ -334,15 +381,32 @@
             android:orientation="vertical"
             android:padding="16dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
-                android:letterSpacing="0.08"
-                android:text="🛡️ MODO SSL / SNI Y PROXY"
-                android:textColor="@color/accent_cyan"
-                android:textSize="11.5sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/ivSectionSslIcon"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="SSL"
+                    android:src="@drawable/ic_shield_lock"
+                    app:tint="@color/accent_cyan" />
+
+                <TextView
+                    android:id="@+id/tvSectionSslTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.08"
+                    android:text="MODO SSL / SNI Y PROXY"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/switchUseTls"
