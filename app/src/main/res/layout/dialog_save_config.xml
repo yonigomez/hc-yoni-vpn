@@ -72,7 +72,7 @@
             android:id="@+id/cbAuthWithHwid"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Autenticar con HWID (usar HWID como usuario y clave)"
+            android:text="Conexión mediante reconocimiento de HWID"
             android:textColor="@color/accent_cyan"
             android:textSize="13sp" />
 
@@ -241,6 +241,17 @@
                 android:scrollbars="vertical"
                 android:textColor="@color/text_primary" />
         </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnPreviewBanner"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="👁️ Ver demostración del Banner"
+            android:textColor="@color/accent_cyan"
+            android:visibility="gone"
+            app:strokeColor="@color/accent_cyan" />
 
         <CheckBox
             android:id="@+id/cbHideServerBanner"
