@@ -40,6 +40,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayoutMediator
+import com.hcyoni.vpn.BuildConfig
 import com.hcyoni.vpn.R
 import com.hcyoni.vpn.data.ConfigStore
 import com.hcyoni.vpn.data.PanelRepository
@@ -61,6 +62,7 @@ import com.hcyoni.vpn.util.SecurityAndDeviceHelper
 import com.hcyoni.vpn.vpn.HcYoniVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -90,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private var pagerAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
     private var showingBannerTab = false
     private var syncedDuringCurrentVpn = false
+    private var lastPanelSyncMs = 0L
 
     private var pendingExportConfig: VpnConfig? = null
     private var pendingExportPassword: String = ""
@@ -164,15 +167,23 @@ class MainActivity : AppCompatActivity() {
 
         panelData = PanelRepository.loadCached(this)
         applySavedTheme()
-        applyConfigToUi(ConfigStore.loadConfig(this))
+
+        val initialConfig = reconcileConfigWithTunnel(ConfigStore.loadConfig(this))
+        applyConfigToUi(initialConfig)
+
         subscribeVpnFlows()
         handleIncomingIntent(intent)
 
-        // Mostrar actualización / avisos nuevos que se sincronizaron en el Splash
         PanelUiHelper.checkAndShowUpdateDialog(this, panelData.appUpdate)
-        if (panelData.appUpdate == null || panelData.appUpdate!!.versionCode <= com.hcyoni.vpn.BuildConfig.VERSION_CODE || !panelData.appUpdate!!.mandatory) {
+        if (panelData.appUpdate == null ||
+            panelData.appUpdate!!.versionCode <= BuildConfig.VERSION_CODE ||
+            !panelData.appUpdate!!.mandatory
+        ) {
             PanelUiHelper.showUnreadNoticesIfAny(this, panelData.notices)
         }
+
+        // Sincronización silenciosa inmediata al iniciar
+        refreshPanelDataFromNetwork(silent = true)
     }
 
     override fun onStart() {
@@ -186,6 +197,16 @@ class MainActivity : AppCompatActivity() {
             IntentFilter(VpnStateBus.ACTION_IPC_UPDATE),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+
+        val reconciled = reconcileConfigWithTunnel(ConfigStore.loadConfig(this))
+        if (reconciled != activeConfig) {
+            applyConfigToUi(reconciled)
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastPanelSyncMs >= 45_000L) {
+            refreshPanelDataFromNetwork(silent = true)
+        }
     }
 
     override fun onStop() {
@@ -220,26 +241,115 @@ class MainActivity : AppCompatActivity() {
         binding.mainCyberBg.applyTheme(chosen)
     }
 
+    private fun reconcileConfigWithTunnel(base: VpnConfig): VpnConfig {
+        val st = VpnStateBus.state.value
+        val running = st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
+        val runningServerId = VpnStateBus.connectedServerId.value.trim()
+
+        var resolved = base
+        if (running && runningServerId.isNotBlank() && resolved.selectedPanelServerId != runningServerId) {
+            val matched = panelData.servers.firstOrNull { it.id == runningServerId }
+            if (matched != null) {
+                resolved = buildConfigFromPanelServer(matched, resolved)
+                ConfigStore.saveConfig(this, resolved)
+            }
+        } else if (resolved.usePanelMode && resolved.selectedPanelServerId.isNotBlank()) {
+            val matched = panelData.servers.firstOrNull { it.id == resolved.selectedPanelServerId }
+            if (matched != null) {
+                val updated = buildConfigFromPanelServer(matched, resolved)
+                if (updated != resolved) {
+                    resolved = updated
+                    ConfigStore.saveConfig(this, resolved)
+                }
+            }
+        }
+        return resolved
+    }
+
+    private fun buildConfigFromPanelServer(item: PanelServerItem, base: VpnConfig): VpnConfig {
+        val effectiveCreator = item.creatorTag
+            .ifBlank { panelData.creatorTag }
+            .ifBlank { base.creatorTag }
+        return item.toVpnConfig(base).copy(
+            usePanelMode = true,
+            selectedPanelServerId = item.id,
+            useHwidWhenEmpty = true,
+            creatorTag = effectiveCreator
+        )
+    }
+
     private fun refreshPanelDataFromNetwork(silent: Boolean) {
         lifecycleScope.launch {
-            if (!silent) showMsg("Sincronizando con el Panel...")
-            val url = ConfigStore.loadPanelUrl(this@MainActivity)
+            if (!silent) showMsg("Actualizando servidores...")
+            lastPanelSyncMs = System.currentTimeMillis()
             val fresh = withContext(Dispatchers.IO) {
-                PanelRepository.syncFromPanel(this@MainActivity, url)
+                PanelRepository.syncFromPanel(this@MainActivity)
             }
             if (fresh != null) {
                 panelData = fresh
                 applySavedTheme()
-                applyConfigToUi(activeConfig)
-                if (!silent) showMsg("Panel actualizado (${fresh.servers.size} servidores)")
+
+                val current = if (activeConfig.usePanelMode) activeConfig else collectConfigFromUi()
+                if (current.usePanelMode) {
+                    val matched = fresh.servers.firstOrNull { it.id == current.selectedPanelServerId }
+                    if (matched != null) {
+                        val updatedCfg = buildConfigFromPanelServer(matched, current)
+                        val tunnelChanged = needsTunnelRestart(current, updatedCfg)
+                        if (updatedCfg != current) {
+                            ConfigStore.saveConfig(this@MainActivity, updatedCfg)
+                            applyConfigToUi(updatedCfg)
+                            if (tunnelChanged && isVpnActiveNow()) {
+                                sendSwitchServerToService(updatedCfg)
+                            }
+                        } else {
+                            applyConfigToUi(current)
+                        }
+                    } else {
+                        applyConfigToUi(current)
+                    }
+                } else {
+                    binding.btnDrawerNotices.text = if (fresh.notices.isNotEmpty()) {
+                        "Avisos del Panel (${fresh.notices.size})"
+                    } else {
+                        "Avisos del Panel"
+                    }
+                    binding.tvDrawerCreator.text = activeConfig.creatorTag
+                        .ifBlank { fresh.creatorTag }
+                        .ifBlank { "by: Yoni Gómez" }
+                }
+
+                if (!silent) showMsg("Actualizado (${fresh.servers.size} servidores disponibles)")
                 PanelUiHelper.checkAndShowUpdateDialog(this@MainActivity, fresh.appUpdate)
-                if (fresh.appUpdate == null || fresh.appUpdate.versionCode <= com.hcyoni.vpn.BuildConfig.VERSION_CODE || !fresh.appUpdate.mandatory) {
+                if (fresh.appUpdate == null ||
+                    fresh.appUpdate.versionCode <= BuildConfig.VERSION_CODE ||
+                    !fresh.appUpdate.mandatory
+                ) {
                     PanelUiHelper.showUnreadNoticesIfAny(this@MainActivity, fresh.notices)
                 }
             } else if (!silent) {
-                showMsg("No se pudo conectar al Panel ($url)")
+                showMsg("No se pudo actualizar en este momento. Verifica tu conexión.")
             }
         }
+    }
+
+    private fun needsTunnelRestart(oldCfg: VpnConfig, newCfg: VpnConfig): Boolean {
+        return oldCfg.sshHost != newCfg.sshHost ||
+            oldCfg.sshPort != newCfg.sshPort ||
+            oldCfg.proxyHost != newCfg.proxyHost ||
+            oldCfg.proxyPort != newCfg.proxyPort ||
+            oldCfg.useTls != newCfg.useTls ||
+            oldCfg.sniHost != newCfg.sniHost ||
+            oldCfg.payload != newCfg.payload ||
+            oldCfg.udpgwPort != newCfg.udpgwPort ||
+            oldCfg.forceHwidAuth != newCfg.forceHwidAuth ||
+            oldCfg.mobileDataOnly != newCfg.mobileDataOnly ||
+            oldCfg.blockRoot != newCfg.blockRoot ||
+            oldCfg.expiryDateMillis != newCfg.expiryDateMillis
+    }
+
+    private fun isVpnActiveNow(): Boolean {
+        val st = VpnStateBus.state.value
+        return st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
     }
 
     private fun handleIncomingIntent(incoming: Intent?) {
@@ -270,9 +380,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         VpnStateBus.syncFromDisk(this, onlyLogs = false)
-        val st = VpnStateBus.state.value
-        val isVpnOn = st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
-        if (isVpnOn) {
+        if (isVpnActiveNow()) {
             MaterialAlertDialogBuilder(this)
                 .setTitle("VPN actualmente conectada")
                 .setMessage("La VPN está encendida. ¿Deseas desconectarla para importar este nuevo servidor?")
@@ -427,7 +535,7 @@ class MainActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                if (activeConfig.lockServerAndProxy) return
+                if (activeConfig.lockServerAndProxy || activeConfig.usePanelMode) return
                 val raw = s?.toString()?.trim().orEmpty()
                 if (!raw.contains("@")) return
                 val idx = raw.indexOf('@')
@@ -461,12 +569,28 @@ class MainActivity : AppCompatActivity() {
         binding.btnClearConfig.setOnClickListener { askClearConfig() }
 
         connBinding.btnModePanel.setOnClickListener {
+            if (activeConfig.usePanelMode) return@setOnClickListener
             val updated = collectConfigFromUi().copy(usePanelMode = true)
             ConfigStore.saveConfig(this, updated)
             applyConfigToUi(updated)
+            refreshPanelDataFromNetwork(silent = true)
         }
         connBinding.btnModeManual.setOnClickListener {
-            val updated = collectConfigFromUi().copy(usePanelMode = false)
+            if (activeConfig.usePanelMode && activeConfig.selectedPanelServerId.isNotBlank()) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("🔒 Host / IP Manual bloqueado")
+                    .setMessage(
+                        "Estás usando un servidor del Panel. El apartado Host / IP Manual permanece bloqueado hasta que borres la configuración del servidor actual."
+                    )
+                    .setPositiveButton("Entendido", null)
+                    .setNeutralButton("Borrar configuración") { _, _ -> askClearConfig() }
+                    .show()
+                return@setOnClickListener
+            }
+            val updated = collectConfigFromUi().copy(
+                usePanelMode = false,
+                selectedPanelServerId = ""
+            )
             ConfigStore.saveConfig(this, updated)
             applyConfigToUi(updated)
         }
@@ -536,14 +660,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnDrawerSettings.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             val current = collectConfigFromUi()
-            SaveAndDialogsHelper.showFullSettingsDialog(this, current) { updated, urlChanged ->
+            SaveAndDialogsHelper.showFullSettingsDialog(this, current) { updated ->
                 ConfigStore.saveConfig(this, updated)
                 applyConfigToUi(updated)
-                if (urlChanged) {
-                    refreshPanelDataFromNetwork(silent = false)
-                } else {
-                    showMsg("Ajustes guardados")
-                }
+                showMsg("Ajustes guardados")
             }
         }
         binding.btnDrawerExcludedApps.setOnClickListener {
@@ -588,8 +708,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnConnectToggle.setOnClickListener {
-            val st = VpnStateBus.state.value
-            if (st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING) {
+            if (isVpnActiveNow()) {
                 startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
             } else {
                 startConnectionFlow()
@@ -612,41 +731,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPanelServerClicked(item: PanelServerItem) {
-        val st = VpnStateBus.state.value
-        val vpnActive = st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
-        if (vpnActive) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Cambiar a '${item.name}'")
-                .setMessage("La VPN está encendida. ¿Deseas desconectar y cargar este servidor?")
-                .setPositiveButton("Sí, cambiar") { _, _ ->
-                    startService(Intent(this, HcYoniVpnService::class.java).apply {
-                        action = HcYoniVpnService.ACTION_DISCONNECT
-                    })
-                    selectPanelServerNow(item)
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
+        val current = collectConfigFromUi()
+        val updated = buildConfigFromPanelServer(item, current)
+        val sameServer = item.id == activeConfig.selectedPanelServerId
+
+        ConfigStore.saveConfig(this, updated)
+        applyConfigToUi(updated)
+
+        if (isVpnActiveNow()) {
+            if (!sameServer || needsTunnelRestart(activeConfig, updated)) {
+                sendSwitchServerToService(updated)
+                showMsg("Cambiando al instante a '${item.name}'...")
+            } else {
+                showMsg("Servidor '${item.name}' actualizado")
+            }
         } else {
-            selectPanelServerNow(item)
+            showMsg("Servidor '${item.name}' seleccionado")
         }
     }
 
-    private fun selectPanelServerNow(item: PanelServerItem) {
-        val updated = item.toVpnConfig(collectConfigFromUi()).copy(
-            usePanelMode = true,
-            selectedPanelServerId = item.id
-        )
-        ConfigStore.saveConfig(this, updated)
-        applyConfigToUi(updated)
-        showMsg("Servidor '${item.name}' seleccionado")
+    private fun sendSwitchServerToService(updated: VpnConfig) {
+        val intent = Intent(this, HcYoniVpnService::class.java).apply {
+            action = HcYoniVpnService.ACTION_SWITCH_SERVER
+            putExtra(HcYoniVpnService.EXTRA_CONFIG_JSON, updated.toJson(includeSecrets = true))
+        }
+        ContextCompat.startForegroundService(this, intent)
     }
 
     private fun reapplyTunIfActive() {
-        val st = VpnStateBus.state.value
-        if (st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING) {
+        if (isVpnActiveNow()) {
+            val cfg = collectConfigFromUi()
+            ConfigStore.saveConfig(this, cfg)
             startService(
                 Intent(this, HcYoniVpnService::class.java).apply {
                     action = HcYoniVpnService.ACTION_RECONNECT_TUN
+                    putExtra(HcYoniVpnService.EXTRA_CONFIG_JSON, cfg.toJson(includeSecrets = true))
                 }
             )
         }
@@ -671,7 +790,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun processImportedRaw(raw: String, pass: String) {
         try {
-            val imported = SecurityAndDeviceHelper.decryptYoniConfig(raw, pass).copy(usePanelMode = false)
+            val imported = SecurityAndDeviceHelper.decryptYoniConfig(raw, pass).copy(
+                usePanelMode = false,
+                selectedPanelServerId = "",
+                useHwidWhenEmpty = true
+            )
             ConfigStore.saveConfig(this, imported)
             applyConfigToUi(imported)
             VpnStateBus.log("Config", "Archivo '${imported.profileName}' importado", LogLevel.SUCCESS)
@@ -689,10 +812,15 @@ class MainActivity : AppCompatActivity() {
                 if (VpnStateBus.state.value != VpnState.DISCONNECTED) {
                     startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
                 }
-                val blank = VpnConfig(usePanelMode = activeConfig.usePanelMode)
+                val blank = VpnConfig(
+                    usePanelMode = activeConfig.usePanelMode,
+                    selectedPanelServerId = "",
+                    useHwidWhenEmpty = true,
+                    creatorTag = panelData.creatorTag
+                )
                 ConfigStore.saveConfig(this, blank)
                 applyConfigToUi(blank)
-                showMsg("Configuración borrada")
+                showMsg("Configuración borrada • Host / IP Manual desbloqueado")
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -704,17 +832,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startConnectionFlow() {
-        val cfg = collectConfigFromUi()
+        val cfg = collectConfigFromUi().copy(useHwidWhenEmpty = true)
         if (cfg.sshHost.isBlank()) {
             showMsg(
                 if (cfg.usePanelMode) "Selecciona un servidor del Panel primero"
                 else "Ingresa el Host o IP del servidor SSH"
             )
-            switchToConnectionTab()
-            return
-        }
-        if (cfg.username.isBlank() && !cfg.useHwidWhenEmpty && !cfg.forceHwidAuth) {
-            showMsg("Ingresa el Usuario SSH o activa autologin por HWID en Ajustes")
             switchToConnectionTab()
             return
         }
@@ -734,21 +857,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnService() {
+        val cfg = ConfigStore.loadConfig(this)
         ContextCompat.startForegroundService(
             this,
-            Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_CONNECT }
+            Intent(this, HcYoniVpnService::class.java).apply {
+                action = HcYoniVpnService.ACTION_CONNECT
+                putExtra(HcYoniVpnService.EXTRA_CONFIG_JSON, cfg.toJson(includeSecrets = true))
+            }
         )
     }
 
     private fun applyConfigToUi(config: VpnConfig) {
         activeConfig = config
-        binding.tvDrawerCreator.text = config.creatorTag.ifBlank { "by: Yoni Gómez" }
+        binding.tvDrawerCreator.text = config.creatorTag
+            .ifBlank { panelData.creatorTag }
+            .ifBlank { "by: Yoni Gómez" }
         binding.tvLockedBadge.visibility = if (config.hasAnyLock()) View.VISIBLE else View.GONE
         connBinding.tvLockNoticeSsh.visibility =
             if (config.lockServerAndProxy || config.lockCredentials || config.forceHwidAuth) View.VISIBLE else View.GONE
         payloadBinding.tvPayloadLockedBanner.visibility = if (config.lockPayload) View.VISIBLE else View.GONE
 
-        // Indicador de vencimiento en tarjeta principal
         if (config.expiryDateMillis > 0L) {
             val diff = config.expiryDateMillis - System.currentTimeMillis()
             val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
@@ -768,16 +896,26 @@ class MainActivity : AppCompatActivity() {
             binding.tvExpiryBadge.visibility = View.GONE
         }
 
-        // Modo Servidores del Panel vs Manual
         val cyan = ContextCompat.getColor(this, R.color.accent_cyan)
         val dark = ContextCompat.getColor(this, R.color.bg_primary)
         val txtPrim = ContextCompat.getColor(this, R.color.text_primary)
+        val strokeTint = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stroke_subtle))
+        val strokePx = (1.2f * resources.displayMetrics.density).toInt()
+
+        connBinding.btnModePanel.strokeColor = strokeTint
+        connBinding.btnModePanel.strokeWidth = strokePx
+        connBinding.btnModeManual.strokeColor = strokeTint
+        connBinding.btnModeManual.strokeWidth = strokePx
+
+        val manualBlockedByPanel = config.usePanelMode && config.selectedPanelServerId.isNotBlank()
 
         if (config.usePanelMode) {
             connBinding.btnModePanel.backgroundTintList = ColorStateList.valueOf(cyan)
             connBinding.btnModePanel.setTextColor(dark)
             connBinding.btnModeManual.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
             connBinding.btnModeManual.setTextColor(txtPrim)
+            connBinding.btnModeManual.text = if (manualBlockedByPanel) "🔒 Host / IP Manual" else "✏️ Host / IP Manual"
+            connBinding.btnModeManual.alpha = if (manualBlockedByPanel) 0.55f else 1.0f
 
             connBinding.cardPanelServers.visibility = View.VISIBLE
             connBinding.tilProfileName.visibility = View.GONE
@@ -789,7 +927,7 @@ class MainActivity : AppCompatActivity() {
             if (servers.isEmpty()) {
                 connBinding.llPanelServersList.visibility = View.GONE
                 connBinding.tvPanelServersEmpty.visibility = View.VISIBLE
-                connBinding.tvSelectedPanelServer.text = "Sin servidores sincronizados del Panel"
+                connBinding.tvSelectedPanelServer.text = "Sin servidores disponibles por el momento"
             } else {
                 connBinding.llPanelServersList.visibility = View.VISIBLE
                 connBinding.tvPanelServersEmpty.visibility = View.GONE
@@ -809,6 +947,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             connBinding.btnModeManual.backgroundTintList = ColorStateList.valueOf(cyan)
             connBinding.btnModeManual.setTextColor(dark)
+            connBinding.btnModeManual.text = "✏️ Host / IP Manual"
+            connBinding.btnModeManual.alpha = 1.0f
             connBinding.btnModePanel.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
             connBinding.btnModePanel.setTextColor(txtPrim)
 
@@ -821,7 +961,7 @@ class MainActivity : AppCompatActivity() {
 
         connBinding.etProfileName.setText(config.profileName)
 
-        if (config.lockServerAndProxy) {
+        if (config.lockServerAndProxy || config.usePanelMode) {
             connBinding.etSshHost.setText("🔒 Servidor protegido")
             connBinding.etSshPort.setText("***")
             connBinding.etProxyHost.setText("🔒 Protegido")
@@ -834,7 +974,7 @@ class MainActivity : AppCompatActivity() {
             connBinding.etProxyPort.setText(config.proxyPort.toString())
             connBinding.etSniHost.setText(config.sniHost)
         }
-        val srvEditable = !config.lockServerAndProxy
+        val srvEditable = !config.lockServerAndProxy && !config.usePanelMode
         connBinding.etSshHost.isEnabled = srvEditable
         connBinding.etSshPort.isEnabled = srvEditable
         connBinding.etProxyHost.isEnabled = srvEditable
@@ -846,7 +986,7 @@ class MainActivity : AppCompatActivity() {
 
         when {
             config.forceHwidAuth -> {
-                connBinding.etUsername.setText("🔑 Autenticación por HWID")
+                connBinding.etUsername.setText("🔑 Reconocimiento HWID")
                 connBinding.etPassword.setText("")
                 connBinding.etPrivateKey.setText("")
             }
@@ -935,7 +1075,8 @@ class MainActivity : AppCompatActivity() {
             username = if (credLocked) activeConfig.username else connBinding.etUsername.text?.toString()?.trim().orEmpty(),
             password = if (credLocked) activeConfig.password else connBinding.etPassword.text?.toString().orEmpty(),
             privateKey = if (credLocked) activeConfig.privateKey else connBinding.etPrivateKey.text?.toString().orEmpty(),
-            payload = if (payLocked) activeConfig.payload else payloadBinding.etPayload.text?.toString().orEmpty()
+            payload = if (payLocked) activeConfig.payload else payloadBinding.etPayload.text?.toString().orEmpty(),
+            useHwidWhenEmpty = true
         )
     }
 
@@ -954,9 +1095,28 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+                launch {
+                    VpnStateBus.connectedServerId.collect { srvId ->
+                        if (srvId.isNotBlank() && isVpnActiveNow() && srvId != activeConfig.selectedPanelServerId) {
+                            val matched = panelData.servers.firstOrNull { it.id == srvId }
+                            if (matched != null) {
+                                val reconciled = buildConfigFromPanelServer(matched, activeConfig)
+                                ConfigStore.saveConfig(this@MainActivity, reconciled)
+                                applyConfigToUi(reconciled)
+                            }
+                        }
+                    }
+                }
                 launch { VpnStateBus.statusMessage.collect { drawState(VpnStateBus.state.value, it) } }
                 launch { VpnStateBus.stats.collect { drawStats(it) } }
                 launch { VpnStateBus.logs.collect { drawLogs(it) } }
+                launch {
+                    // Actualización silenciosa periódica mientras la app está abierta
+                    while (isActive) {
+                        delay(180_000L)
+                        refreshPanelDataFromNetwork(silent = true)
+                    }
+                }
             }
         }
     }
