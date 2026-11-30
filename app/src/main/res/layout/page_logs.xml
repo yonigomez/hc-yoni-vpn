@@ -13,6 +13,14 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="Registro"
+            android:src="@drawable/ic_bolt"
+            app:tint="@color/accent_cyan" />
+
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -28,11 +36,17 @@
             android:layout_width="wrap_content"
             android:layout_height="36dp"
             android:layout_marginEnd="6dp"
+            android:focusable="true"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:text="Copiar"
             android:textColor="@color/text_primary"
             android:textSize="12sp"
+            app:cornerRadius="10dp"
+            app:icon="@drawable/ic_copy"
+            app:iconPadding="4dp"
+            app:iconSize="14dp"
+            app:iconTint="@color/accent_cyan"
             app:strokeColor="@color/stroke_subtle" />
 
         <com.google.android.material.button.MaterialButton
@@ -40,11 +54,17 @@
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="wrap_content"
             android:layout_height="36dp"
+            android:focusable="true"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:text="Limpiar"
             android:textColor="@color/accent_red"
             android:textSize="12sp"
+            app:cornerRadius="10dp"
+            app:icon="@drawable/ic_delete"
+            app:iconPadding="4dp"
+            app:iconSize="14dp"
+            app:iconTint="@color/accent_red"
             app:strokeColor="@color/stroke_subtle" />
     </LinearLayout>
 
