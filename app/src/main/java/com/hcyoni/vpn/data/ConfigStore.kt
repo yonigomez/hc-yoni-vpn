@@ -15,6 +15,7 @@ object ConfigStore {
     private const val KEY_LAST_CREATOR_TAG = "last_creator_tag"
     private const val KEY_PANEL_URL = "panel_base_url"
     private const val KEY_ACTIVE_THEME = "active_theme_id"
+    private const val KEY_USER_PICKED_THEME = "user_picked_theme"
     private const val KEY_SEEN_NOTICES = "seen_notice_ids"
     private const val KEY_TV_MODE = "tv_mode_enabled"
 
@@ -47,7 +48,7 @@ object ConfigStore {
             return try {
                 VpnConfig.fromJson(rawFromFile)
             } catch (_: Exception) {
-                VpnConfig()
+                VpnConfig(usePanelMode = isTvModeEnabled(ctx))
             }
         }
 
@@ -56,7 +57,10 @@ object ConfigStore {
                 .getString(KEY_CONFIG_JSON, null)
         } catch (_: Exception) {
             null
-        } ?: return VpnConfig(usePanelMode = isTvModeEnabled(ctx))
+        } ?: return VpnConfig(
+            usePanelMode = isTvModeEnabled(ctx),
+            autoStartOnBoot = isTvModeEnabled(ctx)
+        )
 
         return try {
             val parsed = VpnConfig.fromJson(legacyRaw)
@@ -161,16 +165,33 @@ object ConfigStore {
         return ""
     }
 
-    fun saveActiveThemeId(context: Context, themeId: String) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun saveActiveThemeId(context: Context, themeId: String, fromUser: Boolean = false) {
+        val editor = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ACTIVE_THEME, themeId)
-            .apply()
+        if (fromUser) {
+            editor.putBoolean(KEY_USER_PICKED_THEME, true)
+        }
+        editor.apply()
+    }
+
+    fun isUserPickedTheme(context: Context): Boolean {
+        return try {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_USER_PICKED_THEME, false)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun loadActiveThemeId(context: Context): String {
-        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_ACTIVE_THEME, "cyber_neon") ?: "cyber_neon"
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_ACTIVE_THEME)) {
+            return PanelRepository.DEFAULT_INSTALL_THEME_ID
+        }
+        return prefs.getString(KEY_ACTIVE_THEME, PanelRepository.DEFAULT_INSTALL_THEME_ID)
+            ?: PanelRepository.DEFAULT_INSTALL_THEME_ID
     }
 
     fun getSeenNoticeIds(context: Context): Set<String> {
