@@ -219,6 +219,7 @@ class MainActivity : AppCompatActivity() {
         PanelUiHelper.checkAndShowUpdateDialog(this, panelData.appUpdate)
         if (!hasMandatoryUpdate()) {
             PanelUiHelper.showUnreadNoticesIfAny(this, panelData.notices)
+            checkZteOrMotorolaPrivateDnsOnce()
         }
 
         if (tvAutoOn) {
@@ -289,6 +290,18 @@ class MainActivity : AppCompatActivity() {
             return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    private fun checkZteOrMotorolaPrivateDnsOnce() {
+        if (hasMandatoryUpdate() || ConfigStore.hasPromptedZteMotoDns(this)) return
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(this)
+        if (!profile.isZteOrMotorola) return
+        if (profile.privateDns.isDisabled) {
+            ConfigStore.markPromptedZteMotoDns(this)
+            return
+        }
+        ConfigStore.markPromptedZteMotoDns(this)
+        SaveAndDialogsHelper.showZteMotorolaDnsDialog(this)
     }
 
     private fun initTvNavigationHooks() {
@@ -473,6 +486,9 @@ class MainActivity : AppCompatActivity() {
         connBinding.tvSectionSshTitle.setTextColor(primary)
         connBinding.ivSectionSslIcon.imageTintList = ColorStateList.valueOf(primary)
         connBinding.tvSectionSslTitle.setTextColor(primary)
+        connBinding.btnServerGuide.setTextColor(primary)
+        connBinding.btnServerGuide.iconTint = ColorStateList.valueOf(primary)
+        connBinding.btnServerGuide.strokeColor = subtleStroke
 
         drawState(VpnStateBus.state.value, VpnStateBus.statusMessage.value)
     }
@@ -752,16 +768,18 @@ class MainActivity : AppCompatActivity() {
             override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
                 val container = holder.itemView as FrameLayout
                 val page = tabPages[position].view
-                if (page.parent === container) return
-                (page.parent as? ViewGroup)?.removeView(page)
-                container.removeAllViews()
-                container.addView(
-                    page,
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
+                if (page.parent !== container) {
+                    (page.parent as? ViewGroup)?.removeView(page)
+                    container.removeAllViews()
+                    container.addView(
+                        page,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
                     )
-                )
+                }
+                page.post { page.requestLayout() }
                 TvModeHelper.prepareInteractiveHierarchy(page, ConfigStore.isTvModeEnabled(this@MainActivity))
             }
         }
@@ -898,6 +916,9 @@ class MainActivity : AppCompatActivity() {
         }
         connBinding.btnRefreshPanelServers.setOnClickListener {
             refreshPanelDataFromNetwork(silent = false, forceUiRefresh = true)
+        }
+        connBinding.btnServerGuide.setOnClickListener {
+            SaveAndDialogsHelper.showServersGuideDialog(this)
         }
 
         binding.btnDrawerCopyHwid.setOnClickListener {
@@ -1444,8 +1465,9 @@ class MainActivity : AppCompatActivity() {
                         drawState(st, VpnStateBus.statusMessage.value)
                         if (st == VpnState.CONNECTED && !syncedDuringCurrentVpn) {
                             syncedDuringCurrentVpn = true
-                            delay(1_500)
-                            refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
+                            delay(1_200)
+                            // Refresca servidores e íconos usando la conexión del túnel VPN en 4G
+                            refreshPanelDataFromNetwork(silent = true, forceUiRefresh = true)
                         } else if (st == VpnState.DISCONNECTED) {
                             syncedDuringCurrentVpn = false
                         }
@@ -1467,7 +1489,6 @@ class MainActivity : AppCompatActivity() {
                 launch { VpnStateBus.stats.collect { drawStats(it) } }
                 launch { VpnStateBus.logs.collect { drawLogs(it) } }
                 launch {
-                    // Sincronización EN VIVO con el Panel cada 3.5 segundos
                     while (isActive) {
                         delay(LIVE_SYNC_INTERVAL_MS)
                         refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
@@ -1480,12 +1501,14 @@ class MainActivity : AppCompatActivity() {
     private fun updateFileBannerTab(fileBanner: String) {
         val hasBanner = fileBanner.isNotEmpty()
         val tvOn = ConfigStore.isTvModeEnabled(this)
-        val changedContent = fileBanner != lastBannerContent && hasBanner
+        val changedContent = fileBanner != lastBannerContent
         lastBannerContent = fileBanner
 
-        if (hasBanner) {
+        if (hasBanner && changedContent) {
             bannerBinding.tvBannerPageTitle.text = "BANNER DEL SERVIDOR"
             SaveAndDialogsHelper.renderHtmlIntoWebView(bannerBinding.webBannerPage, fileBanner)
+        } else if (!hasBanner && showingBannerTab) {
+            bannerBinding.webBannerPage.loadUrl("about:blank")
         }
 
         if (hasBanner != showingBannerTab || tvOn != tabOrderTvMode) {
