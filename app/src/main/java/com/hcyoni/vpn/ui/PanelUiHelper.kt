@@ -80,6 +80,7 @@ object PanelUiHelper {
                 gravity = Gravity.CENTER_VERTICAL
                 isFocusable = true
                 isClickable = true
+                contentDescription = "Servidor ${srv.name}"
                 val pH = (12 * density).toInt()
                 val pV = (11 * density).toInt()
                 setPadding(pH, pV, pH, pV)
@@ -336,6 +337,7 @@ object PanelUiHelper {
             dialog.dismiss()
         }
         dialog.show()
+        TvModeHelper.enhanceDialog(context, dialog)
     }
 
     fun showUnreadNoticesIfAny(context: Context, notices: List<PanelNotice>) {
@@ -350,11 +352,13 @@ object PanelUiHelper {
 
     fun showNoticesListDialog(context: Context, title: String, notices: List<PanelNotice>) {
         if (notices.isEmpty()) {
-            MaterialAlertDialogBuilder(context)
+            val emptyDlg = MaterialAlertDialogBuilder(context)
                 .setTitle(title)
                 .setMessage("No hay avisos nuevos en este momento.")
                 .setPositiveButton("Cerrar", null)
-                .show()
+                .create()
+            emptyDlg.show()
+            TvModeHelper.enhanceDialog(context, emptyDlg)
             return
         }
 
@@ -406,6 +410,7 @@ object PanelUiHelper {
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
                     isFocusable = true
+                    isClickable = true
                     setPadding(0, (6 * density).toInt(), 0, 0)
                     setTextColor(ContextCompat.getColor(context, R.color.accent_green))
                     setOnClickListener {
@@ -421,21 +426,25 @@ object PanelUiHelper {
         }
         scroll.addView(box)
 
-        MaterialAlertDialogBuilder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(title)
             .setView(scroll)
             .setPositiveButton("Entendido", null)
-            .show()
+            .create()
+        dialog.show()
+        TvModeHelper.enhanceDialog(context, dialog)
     }
 
     fun showStoreDialog(context: Context, storeUrl: String) {
         val cleanUrl = storeUrl.trim()
         if (!cleanUrl.startsWith("http", ignoreCase = true)) {
-            MaterialAlertDialogBuilder(context)
+            val dlg = MaterialAlertDialogBuilder(context)
                 .setTitle("Tienda HC YONI")
                 .setMessage("La tienda todavía no está disponible en este momento.")
                 .setPositiveButton("Cerrar", null)
-                .show()
+                .create()
+            dlg.show()
+            TvModeHelper.enhanceDialog(context, dlg)
             return
         }
 
@@ -469,6 +478,7 @@ object PanelUiHelper {
 
         val dialog = builder.create()
         dialog.show()
+        TvModeHelper.enhanceDialog(activity, dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (!update.mandatory) dialog.dismiss()
             startApkDownloadAndInstall(activity, update)
@@ -499,6 +509,7 @@ object PanelUiHelper {
             .setCancelable(false)
             .create()
         progDlg.show()
+        TvModeHelper.enhanceDialog(activity, progDlg)
 
         activity.lifecycleScope.launch {
             try {
