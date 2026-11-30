@@ -13,12 +13,16 @@ import java.net.URL
 object PanelRepository {
 
     // =========================================================================
-    // CONFIGURACIÓN PRIVADA DEL PANEL (Editable únicamente desde GitHub)
+    // CONFIGURACIÓN PRIVADA DEL PANEL Y TEMA INICIAL (Editable desde GitHub)
     // Nunca se muestra en Ajustes, registros ni mensajes al usuario.
     // =========================================================================
     private const val PANEL_USE_HTTPS = false
     private const val PANEL_HOST = "142.249.120.240"
     private const val PANEL_PORT = 8090
+
+    // Tema por defecto al instalar la app (si el usuario no cambió el tema manualmente):
+    // Opciones: "christmas_4k", "cyber_neon", "neural_4k", "galaxy_4k", "matrix_4k", "crimson_gamer"
+    const val DEFAULT_INSTALL_THEME_ID = "christmas_4k"
 
     const val DEFAULT_PANEL_URL = ""
 
@@ -27,7 +31,28 @@ object PanelRepository {
     private const val KEY_LAST_PANEL_DEFAULT_THEME = "last_panel_default_theme_id"
     private val cacheLock = Any()
 
+    @Volatile
+    private var lastRawJson: String? = null
+    @Volatile
+    private var lastParsedResponse: PanelSyncResponse? = null
+
+    data class LiveSyncResult(
+        val response: PanelSyncResponse,
+        val changed: Boolean
+    )
+
     val BUILTIN_THEMES: List<PanelTheme> = listOf(
+        PanelTheme(
+            id = "christmas_4k",
+            name = "Navidad & Papá Noel 4K",
+            bgStart = "#061911",
+            bgEnd = "#2A0812",
+            cardColor = "#10261D",
+            accentPrimary = "#00FFA3",
+            accentSecondary = "#FFD700",
+            effect = "christmas_santa",
+            isBuiltIn = true
+        ),
         PanelTheme(
             id = "cyber_neon",
             name = "Cyber Neón 4K",
@@ -59,17 +84,6 @@ object PanelRepository {
             accentPrimary = "#C084FC",
             accentSecondary = "#38BDF8",
             effect = "galaxy",
-            isBuiltIn = true
-        ),
-        PanelTheme(
-            id = "christmas_4k",
-            name = "Navidad & Papá Noel 4K",
-            bgStart = "#061911",
-            bgEnd = "#2A0812",
-            cardColor = "#10261D",
-            accentPrimary = "#00FFA3",
-            accentSecondary = "#FFD700",
-            effect = "christmas_santa",
             isBuiltIn = true
         ),
         PanelTheme(
@@ -111,43 +125,62 @@ object PanelRepository {
     }
 
     fun resolveTheme(panelResponse: PanelSyncResponse, themeId: String): PanelTheme {
-        return getAllThemes(panelResponse).firstOrNull { it.id == themeId }
+        val all = getAllThemes(panelResponse)
+        return all.firstOrNull { it.id == themeId }
+            ?: all.firstOrNull { it.id == DEFAULT_INSTALL_THEME_ID }
             ?: BUILTIN_THEMES.first()
     }
 
     fun applyPanelDefaultThemeIfNew(context: Context, panel: PanelSyncResponse) {
         val desired = panel.defaultThemeId.trim()
         if (desired.isEmpty()) return
-        val all = getAllThemes(panel)
-        if (all.none { it.id == desired }) return
+        if (getAllThemes(panel).none { it.id == desired }) return
 
+        // Si el cliente eligió un tema manualmente, respetamos su elección salvo nuevo tema global
+        val userPicked = ConfigStore.isUserPickedTheme(context)
         val prefs = context.applicationContext.getSharedPreferences(PREFS_META, Context.MODE_PRIVATE)
         val lastApplied = prefs.getString(KEY_LAST_PANEL_DEFAULT_THEME, "").orEmpty()
-        if (desired != lastApplied) {
-            prefs.edit().putString(KEY_LAST_PANEL_DEFAULT_THEME, desired).apply()
-            ConfigStore.saveActiveThemeId(context, desired)
+
+        if (!userPicked || (desired != lastApplied && lastApplied.isNotEmpty())) {
+            if (desired != lastApplied) {
+                prefs.edit().putString(KEY_LAST_PANEL_DEFAULT_THEME, desired).apply()
+                ConfigStore.saveActiveThemeId(context, desired, fromUser = false)
+            } else if (!userPicked) {
+                ConfigStore.saveActiveThemeId(context, desired, fromUser = false)
+            }
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    fun syncFromPanel(context: Context, baseUrl: String = ""): PanelSyncResponse? {
+    fun syncFromPanelLive(context: Context): LiveSyncResult? {
         val endpoint = "${buildPanelBaseUrl()}/api/public/app-sync"
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3_500
-                readTimeout = 4_500
+                connectTimeout = 2_500
+                readTimeout = 3_200
                 useCaches = false
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Connection", "keep-alive")
                 setRequestProperty("User-Agent", "HC-YONI-Android")
             }
             if (conn.responseCode in 200..299) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val parsed = PanelSyncResponse.fromJson(body)
-                saveCache(context, body)
-                parsed
+                val prevRaw = lastRawJson ?: readRawCacheFromDisk(context)
+                if (prevRaw != null && body == prevRaw) {
+                    val existing = lastParsedResponse ?: PanelSyncResponse.fromJson(body).also {
+                        lastParsedResponse = it
+                        lastRawJson = body
+                    }
+                    LiveSyncResult(response = existing, changed = false)
+                } else {
+                    val parsed = PanelSyncResponse.fromJson(body)
+                    lastRawJson = body
+                    lastParsedResponse = parsed
+                    saveCache(context, body)
+                    LiveSyncResult(response = parsed, changed = true)
+                }
             } else {
                 null
             }
@@ -161,18 +194,19 @@ object PanelRepository {
         }
     }
 
-    fun loadCached(context: Context): PanelSyncResponse {
-        val file = File(context.applicationContext.filesDir, CACHE_FILE)
-        val raw = synchronized(cacheLock) {
-            try {
-                if (file.exists()) file.readText(Charsets.UTF_8) else null
-            } catch (_: Exception) {
-                null
-            }
-        } ?: return PanelSyncResponse()
+    @Suppress("UNUSED_PARAMETER")
+    fun syncFromPanel(context: Context, baseUrl: String = ""): PanelSyncResponse? {
+        return syncFromPanelLive(context)?.response
+    }
 
+    fun loadCached(context: Context): PanelSyncResponse {
+        lastParsedResponse?.let { return it }
+        val raw = readRawCacheFromDisk(context) ?: return PanelSyncResponse()
         return try {
-            PanelSyncResponse.fromJson(raw)
+            PanelSyncResponse.fromJson(raw).also {
+                lastRawJson = raw
+                lastParsedResponse = it
+            }
         } catch (_: Exception) {
             PanelSyncResponse()
         }
@@ -198,6 +232,17 @@ object PanelRepository {
             selectedPanelServerId = latest.id
         )
         return refreshed != current
+    }
+
+    private fun readRawCacheFromDisk(context: Context): String? {
+        val file = File(context.applicationContext.filesDir, CACHE_FILE)
+        return synchronized(cacheLock) {
+            try {
+                if (file.exists()) file.readText(Charsets.UTF_8) else null
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private fun saveCache(context: Context, rawJson: String) {
