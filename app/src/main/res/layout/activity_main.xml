@@ -10,7 +10,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <!-- Fondo animado HD 4K (Galaxia, Navidad, Cyber Neón o tema del Panel) -->
+        <!-- Fondo animado HD 4K -->
         <com.hcyoni.vpn.ui.CyberBackgroundView
             android:id="@+id/mainCyberBg"
             android:layout_width="match_parent"
@@ -38,7 +38,8 @@
                     android:layout_height="42dp"
                     android:layout_marginEnd="6dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Abrir menú"
+                    android:contentDescription="Menú Lateral"
+                    android:focusable="true"
                     android:padding="9dp"
                     android:src="@drawable/ic_menu" />
 
@@ -73,6 +74,7 @@
                     android:layout_height="40dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Importar archivo .yoni"
+                    android:focusable="true"
                     android:padding="8dp"
                     android:src="@drawable/ic_download_file" />
 
@@ -82,6 +84,7 @@
                     android:layout_height="40dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Guardar archivo encriptado"
+                    android:focusable="true"
                     android:padding="8dp"
                     android:src="@drawable/ic_upload_file" />
 
@@ -91,6 +94,7 @@
                     android:layout_height="40dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Borrar configuración"
+                    android:focusable="true"
                     android:padding="8dp"
                     android:src="@drawable/ic_delete" />
             </LinearLayout>
@@ -226,6 +230,7 @@
                     android:layout_height="52dp"
                     android:layout_marginTop="12dp"
                     android:elevation="6dp"
+                    android:focusable="true"
                     android:letterSpacing="0.06"
                     android:text="@string/btn_connect"
                     android:textColor="@color/bg_primary"
@@ -252,6 +257,40 @@
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1" />
+
+            <!-- Barra guía de navegación para Modo TV (Control Remoto / D-Pad) -->
+            <LinearLayout
+                android:id="@+id/tvModeGuideBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#E6060D1D"
+                android:orientation="vertical"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvModeFocusedLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="📺 MODO TV ACTIVO • Marcado: Listo"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvModeHintKeys"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="▲▼◄► Mover  •  OK Seleccionar  •  Menú / Atrás"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="10.5sp" />
+            </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 
@@ -267,6 +306,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:descendantFocusability="afterDescendants"
             android:orientation="vertical"
             android:padding="16dp">
 
@@ -353,6 +393,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="40dp"
                     android:layout_marginTop="8dp"
+                    android:focusable="true"
                     android:text="Copiar HWID"
                     android:textColor="@color/accent_cyan"
                     android:textSize="12sp"
@@ -368,6 +409,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Tienda / Comprar Acceso"
                 android:textColor="#FFD700"
@@ -383,6 +425,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Temas HD 4K (Galaxia, Navidad...)"
                 android:textColor="#C084FC"
@@ -398,10 +441,27 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Avisos del Panel"
                 android:textColor="@color/accent_cyan"
                 app:icon="@drawable/ic_bell"
+                app:iconGravity="start"
+                app:iconPadding="12dp"
+                app:iconTint="@color/accent_cyan"
+                app:strokeColor="@color/stroke_subtle" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerTvMode"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:focusable="true"
+                android:gravity="start|center_vertical"
+                android:text="📺 Modo TV (Control Remoto): Apagado"
+                android:textColor="@color/accent_cyan"
+                app:icon="@drawable/ic_apps"
                 app:iconGravity="start"
                 app:iconPadding="12dp"
                 app:iconTint="@color/accent_cyan"
@@ -413,6 +473,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Modo Gaming (Apagado)"
                 android:textColor="@color/accent_green"
@@ -428,6 +489,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Pasar Wi-Fi (Apagado)"
                 android:textColor="@color/accent_cyan"
@@ -443,8 +505,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
-                android:text="Ajustes (7300, DNS, Panel, Batería)"
+                android:text="Ajustes (7300, DNS, Modo TV...)"
                 android:textColor="@color/text_primary"
                 app:icon="@drawable/ic_settings"
                 app:iconGravity="start"
@@ -458,6 +521,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Aplicaciones excluidas (0)"
                 android:textColor="@color/text_primary"
@@ -473,6 +537,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Guardar Encriptado (.yoni)"
                 android:textColor="@color/accent_cyan"
@@ -488,6 +553,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Importar Archivo (.yoni)"
                 android:textColor="@color/text_primary"
@@ -503,8 +569,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
-                android:text="No Suspender App / Batería"
+                android:text="Optimizar Dispositivo"
                 android:textColor="@color/accent_green"
                 app:icon="@drawable/ic_shield_lock"
                 app:iconGravity="start"
@@ -518,6 +585,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Avisos de Uso y Créditos"
                 android:textColor="@color/text_primary"
@@ -532,6 +600,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="WhatsApp: 3873063499"
                 android:textColor="@color/bg_primary"
@@ -547,6 +616,7 @@
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:focusable="true"
                 android:gravity="start|center_vertical"
                 android:text="Borrar Configuración Actual"
                 android:textColor="@color/accent_red"
