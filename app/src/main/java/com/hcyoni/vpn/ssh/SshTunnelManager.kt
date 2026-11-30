@@ -1,5 +1,6 @@
 package com.hcyoni.vpn.ssh
 
+import android.os.Build
 import android.os.Process
 import com.hcyoni.vpn.data.VpnStateBus
 import com.hcyoni.vpn.model.LogLevel
@@ -46,7 +47,7 @@ class SshTunnelManager {
         lastServerHint = ""
         VpnStateBus.setServerBanner(null)
 
-        val hideServer = config.lockServerAndProxy
+        val hideServer = config.lockServerAndProxy || config.usePanelMode
         val hideCreds = config.lockCredentials || config.forceHwidAuth
 
         JSch.setLogger(object : Logger {
@@ -79,7 +80,7 @@ class SshTunnelManager {
         val effectivePassword = if (usingHwidAuto) deviceHwid else config.password
 
         if (effectiveUsername.isBlank()) {
-            throw SshAuthException("Falta ingresar el Usuario SSH (o activa autologin por HWID)", false)
+            throw SshAuthException("Falta ingresar el Usuario SSH", false)
         }
 
         if (usingHwidAuto) {
@@ -104,14 +105,16 @@ class SshTunnelManager {
 
         newSession.setConfig("StrictHostKeyChecking", "no")
         newSession.setConfig("Compression", "no")
-        newSession.setConfig(
-            "cipher.c2s",
-            "aes128-gcm@openssh.com,aes128-ctr,aes256-gcm@openssh.com,aes256-ctr,chacha20-poly1305@openssh.com"
-        )
-        newSession.setConfig(
-            "cipher.s2c",
-            "aes128-gcm@openssh.com,aes128-ctr,aes256-gcm@openssh.com,aes256-ctr,chacha20-poly1305@openssh.com"
-        )
+
+        // Prioridad de cifrado optimizada por arquitectura (64-bit AES hardware vs 32-bit ligero)
+        val is64Bit = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
+        val preferredCiphers = if (is64Bit) {
+            "aes128-gcm@openssh.com,aes128-ctr,aes256-gcm@openssh.com,aes256-ctr"
+        } else {
+            "aes128-ctr,aes128-gcm@openssh.com,aes256-ctr,aes256-gcm@openssh.com"
+        }
+        newSession.setConfig("cipher.c2s", preferredCiphers)
+        newSession.setConfig("cipher.s2c", preferredCiphers)
         newSession.setConfig(
             "PreferredAuthentications",
             if (!usingHwidAuto && config.privateKey.isNotBlank()) {
@@ -174,7 +177,7 @@ class SshTunnelManager {
         })
 
         newSession.serverAliveInterval = config.keepAliveIntervalSec * 1000
-        newSession.serverAliveCountMax = 3
+        newSession.serverAliveCountMax = 4
 
         val authMsg = when {
             usingHwidAuto && hideServer -> "Autenticando sesión HWID en servidor protegido..."
