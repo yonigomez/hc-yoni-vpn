@@ -11,7 +11,7 @@
         android:orientation="vertical"
         android:padding="14dp">
 
-        <!-- Selector de modo: Servidores del Panel vs Manual -->
+        <!-- Selector simétrico: Servidores Panel vs Host / IP Manual -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -22,36 +22,44 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnModePanel"
+                style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="wrap_content"
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:focusable="true"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
+                android:minHeight="44dp"
                 android:text="🌐 Servidores Panel"
                 android:textColor="@color/bg_primary"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 app:backgroundTint="@color/accent_cyan"
-                app:cornerRadius="12dp" />
+                app:cornerRadius="12dp"
+                app:strokeColor="@color/stroke_subtle"
+                app:strokeWidth="1.2dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnModeManual"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
                 android:layout_weight="1"
+                android:focusable="true"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
+                android:minHeight="44dp"
                 android:text="✏️ Host / IP Manual"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
                 app:cornerRadius="12dp"
-                app:strokeColor="@color/stroke_subtle" />
+                app:strokeColor="@color/stroke_subtle"
+                app:strokeWidth="1.2dp" />
         </LinearLayout>
 
-        <!-- Lista de Servidores desde tu Panel -->
+        <!-- Lista de Servidores del Panel -->
         <LinearLayout
             android:id="@+id/cardPanelServers"
             android:layout_width="match_parent"
@@ -84,6 +92,7 @@
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"
+                    android:focusable="true"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
                     android:text="Actualizar"
@@ -113,7 +122,7 @@
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:paddingVertical="18dp"
-                android:text="No hay servidores guardados del Panel aún. Toca Actualizar cuando tengas conexión."
+                android:text="No hay servidores disponibles todavía. Toca Actualizar cuando tengas conexión."
                 android:textColor="@color/text_secondary"
                 android:textSize="12.5sp"
                 android:visibility="gone" />
@@ -284,7 +293,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
-                android:text="Si dejas Usuario y Clave vacíos, se conectará automáticamente usando tu HWID."
+                android:text="Si dejas Usuario y Clave vacíos, se conectará mediante reconocimiento de HWID."
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
 
