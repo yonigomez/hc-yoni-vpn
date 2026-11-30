@@ -778,7 +778,7 @@ object SaveAndDialogsHelper {
         val txtPrimary = ContextCompat.getColor(context, R.color.text_primary)
         val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
         val darkText = ContextCompat.getColor(context, R.color.bg_primary)
-        val strokeColor = ContextCompat.getColor(context, R.color.stroke_subtle)
+        val subtleStroke = ContextCompat.getColor(context, R.color.stroke_subtle)
 
         val scroll = ScrollView(context)
         val root = LinearLayout(context).apply {
@@ -864,7 +864,7 @@ object SaveAndDialogsHelper {
         val btnVendor = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             isFocusable = true
             setTextColor(green)
-            strokeColor = ColorStateList.valueOf(strokeColor)
+            setStrokeColor(ColorStateList.valueOf(subtleStroke))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -876,7 +876,7 @@ object SaveAndDialogsHelper {
             text = "⚙️ Ajustes de Batería de la App"
             isFocusable = true
             setTextColor(txtPrimary)
-            strokeColor = ColorStateList.valueOf(strokeColor)
+            setStrokeColor(ColorStateList.valueOf(subtleStroke))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -888,7 +888,7 @@ object SaveAndDialogsHelper {
             text = "🛡️ VPN siempre activa (Sistema)"
             isFocusable = true
             setTextColor(cyan)
-            strokeColor = ColorStateList.valueOf(strokeColor)
+            setStrokeColor(ColorStateList.valueOf(subtleStroke))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
