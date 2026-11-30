@@ -10,7 +10,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <!-- Fondo animado HD 4K -->
+        <!-- Fondo animado HD 4K principal -->
         <com.hcyoni.vpn.ui.CyberBackgroundView
             android:id="@+id/mainCyberBg"
             android:layout_width="match_parent"
@@ -59,6 +59,7 @@
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/tvAppSubtitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:letterSpacing="0.03"
@@ -100,6 +101,7 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/cardMainStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginHorizontal="14dp"
@@ -133,11 +135,15 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:text="🔒 PROTEGIDO"
+                        android:drawablePadding="4dp"
+                        android:gravity="center_vertical"
+                        android:text="PROTEGIDO"
                         android:textColor="@color/accent_amber"
                         android:textSize="11sp"
                         android:textStyle="bold"
-                        android:visibility="gone" />
+                        android:visibility="gone"
+                        app:drawableStartCompat="@drawable/ic_lock"
+                        app:drawableTint="@color/accent_amber" />
 
                     <View
                         android:layout_width="0dp"
@@ -149,7 +155,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
-                        android:text="⏱ 0h 00m 00s"
+                        android:text="0h 00m 00s"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp"
                         android:textStyle="bold" />
@@ -237,7 +243,12 @@
                     android:textSize="15sp"
                     android:textStyle="bold"
                     app:backgroundTint="@color/accent_cyan"
-                    app:cornerRadius="16dp" />
+                    app:cornerRadius="16dp"
+                    app:icon="@drawable/ic_bolt"
+                    app:iconGravity="textStart"
+                    app:iconPadding="6dp"
+                    app:iconSize="18dp"
+                    app:iconTint="@color/bg_primary" />
             </LinearLayout>
 
             <com.google.android.material.tabs.TabLayout
@@ -269,16 +280,32 @@
                 android:paddingVertical="8dp"
                 android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/tvModeFocusedLabel"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="📺 MODO TV ACTIVO • Marcado: Listo"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="12.5sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginEnd="6dp"
+                        android:contentDescription="TV"
+                        android:src="@drawable/ic_tv"
+                        app:tint="@color/accent_cyan" />
+
+                    <TextView
+                        android:id="@+id/tvModeFocusedLabel"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="MODO TV ACTIVO • Listo"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/tvModeHintKeys"
@@ -294,338 +321,382 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- MENÚ LATERAL -->
-    <ScrollView
+    <!-- MENÚ LATERAL TEMATIZABLE HD 4K -->
+    <FrameLayout
         android:id="@+id/drawerPanel"
         android:layout_width="310dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
-        android:background="@color/bg_surface"
-        android:fillViewport="true">
+        android:background="@color/bg_primary">
 
-        <LinearLayout
+        <com.hcyoni.vpn.ui.CyberBackgroundView
+            android:id="@+id/drawerCyberBg"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:descendantFocusability="afterDescendants"
-            android:orientation="vertical"
-            android:padding="16dp">
+            android:layout_height="match_parent" />
+
+        <ScrollView
+            android:id="@+id/drawerScroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#66050811"
+            android:fillViewport="true">
 
             <LinearLayout
+                android:id="@+id/drawerButtonsContainer"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_horizontal"
+                android:descendantFocusability="afterDescendants"
                 android:orientation="vertical"
-                android:paddingBottom="12dp">
+                android:padding="16dp">
 
-                <FrameLayout
-                    android:layout_width="102dp"
-                    android:layout_height="102dp"
-                    android:background="@drawable/bg_logo_frame"
-                    android:padding="3dp">
-
-                    <ImageView
-                        android:id="@+id/ivDrawerLogo"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:contentDescription="Logo HC YONI"
-                        android:scaleType="centerCrop"
-                        android:src="@drawable/ic_yoni_logo" />
-                </FrameLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:letterSpacing="0.06"
-                    android:text="HC YONI"
-                    android:textColor="@color/text_primary"
-                    android:textSize="21sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvDrawerCreator"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="by: Yoni Gómez"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginBottom="12dp"
-                android:background="@color/stroke_subtle" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
-                android:background="@drawable/bg_console"
-                android:orientation="vertical"
-                android:padding="12dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="IDENTIFICADOR HWID DEL EQUIPO"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvDrawerHwid"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:fontFamily="monospace"
-                    android:text="HCY-0000-0000-0000"
-                    android:textColor="@color/accent_green"
-                    android:textIsSelectable="true"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical"
+                    android:paddingBottom="12dp">
+
+                    <FrameLayout
+                        android:id="@+id/drawerLogoFrame"
+                        android:layout_width="102dp"
+                        android:layout_height="102dp"
+                        android:background="@drawable/bg_logo_frame"
+                        android:padding="3dp">
+
+                        <ImageView
+                            android:id="@+id/ivDrawerLogo"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:contentDescription="Logo HC YONI"
+                            android:scaleType="centerCrop"
+                            android:src="@drawable/ic_yoni_logo" />
+                    </FrameLayout>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:letterSpacing="0.06"
+                        android:text="HC YONI"
+                        android:textColor="@color/text_primary"
+                        android:textSize="21sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDrawerCreator"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="by: Yoni Gómez"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginBottom="12dp"
+                    android:background="@color/stroke_subtle" />
+
+                <LinearLayout
+                    android:id="@+id/drawerHwidBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_console"
+                    android:orientation="vertical"
+                    android:padding="12dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="IDENTIFICADOR HWID DEL EQUIPO"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDrawerHwid"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:fontFamily="monospace"
+                        android:text="HCY-0000-0000-0000"
+                        android:textColor="@color/accent_green"
+                        android:textIsSelectable="true"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDrawerCopyHwid"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:focusable="true"
+                        android:text="Copiar HWID"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="12sp"
+                        app:backgroundTint="#80081020"
+                        app:cornerRadius="12dp"
+                        app:icon="@drawable/ic_copy"
+                        app:iconGravity="textStart"
+                        app:iconTint="@color/accent_cyan"
+                        app:strokeColor="@color/stroke_subtle" />
+                </LinearLayout>
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnDrawerCopyHwid"
+                    android:id="@+id/btnDrawerStore"
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="match_parent"
-                    android:layout_height="40dp"
-                    android:layout_marginTop="8dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
                     android:focusable="true"
-                    android:text="Copiar HWID"
+                    android:gravity="start|center_vertical"
+                    android:text="Tienda / Comprar Acceso"
+                    android:textColor="#FFD700"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_store"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="#FFD700"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerThemes"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Temas HD 4K"
+                    android:textColor="#C084FC"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_palette"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="#C084FC"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerNotices"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Avisos del Panel"
                     android:textColor="@color/accent_cyan"
-                    android:textSize="12sp"
-                    app:icon="@drawable/ic_copy"
-                    app:iconGravity="textStart"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_bell"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
                     app:iconTint="@color/accent_cyan"
                     app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerTvMode"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Modo TV: Apagado"
+                    android:textColor="@color/accent_cyan"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_tv"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_cyan"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerGamingMode"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Modo Gaming (Apagado)"
+                    android:textColor="@color/accent_green"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_gamepad"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_green"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerWifiShare"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Pasar Wi-Fi (Apagado)"
+                    android:textColor="@color/accent_cyan"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_wifi_share"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_cyan"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerSettings"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Ajustes del Sistema"
+                    android:textColor="@color/text_primary"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_settings"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_green"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerExcludedApps"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Aplicaciones Excluidas (0)"
+                    android:textColor="@color/text_primary"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_apps"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_cyan"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerSaveEncrypted"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Guardar Encriptado (.yoni)"
+                    android:textColor="@color/accent_cyan"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_upload_file"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_cyan"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerImport"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Importar Archivo (.yoni)"
+                    android:textColor="@color/text_primary"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_download_file"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/text_primary"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerBattery"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Optimizar Dispositivo"
+                    android:textColor="@color/accent_green"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_shield_lock"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_green"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerUsageNotice"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Avisos de Uso y Créditos"
+                    android:textColor="@color/text_primary"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_info"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/text_primary"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerContact"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="10dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="WhatsApp: 3873063499"
+                    android:textColor="@color/bg_primary"
+                    android:textStyle="bold"
+                    app:backgroundTint="@color/accent_green"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_chat"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/bg_primary" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerClearConfig"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Borrar Configuración Actual"
+                    android:textColor="@color/accent_red"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_delete"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_red"
+                    app:strokeColor="@color/accent_red" />
             </LinearLayout>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerStore"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Tienda / Comprar Acceso"
-                android:textColor="#FFD700"
-                app:icon="@drawable/ic_store"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="#FFD700"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerThemes"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Temas HD 4K (Galaxia, Navidad...)"
-                android:textColor="#C084FC"
-                app:icon="@drawable/ic_palette"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="#C084FC"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerNotices"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Avisos del Panel"
-                android:textColor="@color/accent_cyan"
-                app:icon="@drawable/ic_bell"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_cyan"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerTvMode"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="📺 Modo TV (Control Remoto): Apagado"
-                android:textColor="@color/accent_cyan"
-                app:icon="@drawable/ic_apps"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_cyan"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerGamingMode"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Modo Gaming (Apagado)"
-                android:textColor="@color/accent_green"
-                app:icon="@drawable/ic_gamepad"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_green"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerWifiShare"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Pasar Wi-Fi (Apagado)"
-                android:textColor="@color/accent_cyan"
-                app:icon="@drawable/ic_wifi_share"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_cyan"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerSettings"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Ajustes (7300, DNS, Modo TV...)"
-                android:textColor="@color/text_primary"
-                app:icon="@drawable/ic_settings"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_green"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerExcludedApps"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Aplicaciones excluidas (0)"
-                android:textColor="@color/text_primary"
-                app:icon="@drawable/ic_apps"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_cyan"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerSaveEncrypted"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Guardar Encriptado (.yoni)"
-                android:textColor="@color/accent_cyan"
-                app:icon="@drawable/ic_upload_file"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_cyan"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerImport"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Importar Archivo (.yoni)"
-                android:textColor="@color/text_primary"
-                app:icon="@drawable/ic_download_file"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/text_primary"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerBattery"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Optimizar Dispositivo"
-                android:textColor="@color/accent_green"
-                app:icon="@drawable/ic_shield_lock"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_green"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerUsageNotice"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Avisos de Uso y Créditos"
-                android:textColor="@color/text_primary"
-                app:icon="@drawable/ic_info"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/text_primary"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerContact"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="WhatsApp: 3873063499"
-                android:textColor="@color/bg_primary"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent_green"
-                app:icon="@drawable/ic_chat"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/bg_primary" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerClearConfig"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:focusable="true"
-                android:gravity="start|center_vertical"
-                android:text="Borrar Configuración Actual"
-                android:textColor="@color/accent_red"
-                app:icon="@drawable/ic_delete"
-                app:iconGravity="start"
-                app:iconPadding="12dp"
-                app:iconTint="@color/accent_red"
-                app:strokeColor="@color/accent_red" />
-        </LinearLayout>
-    </ScrollView>
+        </ScrollView>
+    </FrameLayout>
 
 </androidx.drawerlayout.widget.DrawerLayout>
