@@ -20,10 +20,11 @@ object PanelRepository {
     private const val PANEL_HOST = "142.249.120.240"
     private const val PANEL_PORT = 8090
 
-    // Mantenido vacío por compatibilidad temporal hasta la Parte 3
     const val DEFAULT_PANEL_URL = ""
 
     private const val CACHE_FILE = "panel_sync_cache.json"
+    private const val PREFS_META = "hc_yoni_prefs"
+    private const val KEY_LAST_PANEL_DEFAULT_THEME = "last_panel_default_theme_id"
     private val cacheLock = Any()
 
     val BUILTIN_THEMES: List<PanelTheme> = listOf(
@@ -39,6 +40,17 @@ object PanelRepository {
             isBuiltIn = true
         ),
         PanelTheme(
+            id = "neural_4k",
+            name = "Red Neuronal 4K",
+            bgStart = "#040814",
+            bgEnd = "#0B1E3B",
+            cardColor = "#0D1B34",
+            accentPrimary = "#00F0FF",
+            accentSecondary = "#38BDF8",
+            effect = "neurons",
+            isBuiltIn = true
+        ),
+        PanelTheme(
             id = "galaxy_4k",
             name = "Galaxia Cósmica 4K",
             bgStart = "#040212",
@@ -46,29 +58,29 @@ object PanelRepository {
             cardColor = "#140B33",
             accentPrimary = "#C084FC",
             accentSecondary = "#38BDF8",
-            effect = "stars",
+            effect = "galaxy",
             isBuiltIn = true
         ),
         PanelTheme(
             id = "christmas_4k",
-            name = "Navidad Festiva 4K",
+            name = "Navidad & Papá Noel 4K",
             bgStart = "#061911",
             bgEnd = "#2A0812",
             cardColor = "#10261D",
             accentPrimary = "#00FFA3",
             accentSecondary = "#FFD700",
-            effect = "snow",
+            effect = "christmas_santa",
             isBuiltIn = true
         ),
         PanelTheme(
             id = "matrix_4k",
-            name = "Matrix Verde 4K",
+            name = "Matrix Digital 4K",
             bgStart = "#020704",
             bgEnd = "#072210",
             cardColor = "#0A1B10",
             accentPrimary = "#00FF66",
             accentSecondary = "#00E5FF",
-            effect = "grid",
+            effect = "matrix",
             isBuiltIn = true
         ),
         PanelTheme(
@@ -79,7 +91,7 @@ object PanelRepository {
             cardColor = "#1F0A12",
             accentPrimary = "#FF3366",
             accentSecondary = "#FFB800",
-            effect = "stars",
+            effect = "fire",
             isBuiltIn = true
         )
     )
@@ -101,6 +113,20 @@ object PanelRepository {
     fun resolveTheme(panelResponse: PanelSyncResponse, themeId: String): PanelTheme {
         return getAllThemes(panelResponse).firstOrNull { it.id == themeId }
             ?: BUILTIN_THEMES.first()
+    }
+
+    fun applyPanelDefaultThemeIfNew(context: Context, panel: PanelSyncResponse) {
+        val desired = panel.defaultThemeId.trim()
+        if (desired.isEmpty()) return
+        val all = getAllThemes(panel)
+        if (all.none { it.id == desired }) return
+
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_META, Context.MODE_PRIVATE)
+        val lastApplied = prefs.getString(KEY_LAST_PANEL_DEFAULT_THEME, "").orEmpty()
+        if (desired != lastApplied) {
+            prefs.edit().putString(KEY_LAST_PANEL_DEFAULT_THEME, desired).apply()
+            ConfigStore.saveActiveThemeId(context, desired)
+        }
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -155,9 +181,14 @@ object PanelRepository {
     fun resolveActivePanelServer(current: VpnConfig, panel: PanelSyncResponse): VpnConfig {
         if (!current.usePanelMode || current.selectedPanelServerId.isBlank()) return current
         val latest = panel.servers.firstOrNull { it.id == current.selectedPanelServerId } ?: return current
+        val effectiveCreator = latest.creatorTag
+            .ifBlank { panel.creatorTag }
+            .ifBlank { current.creatorTag }
         return latest.toVpnConfig(current).copy(
             usePanelMode = true,
-            selectedPanelServerId = latest.id
+            selectedPanelServerId = latest.id,
+            useHwidWhenEmpty = true,
+            creatorTag = effectiveCreator
         )
     }
 
