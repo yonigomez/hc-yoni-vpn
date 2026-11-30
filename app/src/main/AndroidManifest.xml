@@ -88,6 +88,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.StoreActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".vpn.HcYoniVpnService"
             android:exported="true"
