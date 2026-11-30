@@ -22,6 +22,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
@@ -40,7 +41,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -62,6 +62,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 object SaveAndDialogsHelper {
 
@@ -104,20 +105,47 @@ object SaveAndDialogsHelper {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     fun configureBannerWebView(webView: WebView, context: Context) {
         webView.setBackgroundColor(Color.TRANSPARENT)
-        webView.isNestedScrollingEnabled = false
-        webView.isVerticalScrollBarEnabled = false
+        webView.isNestedScrollingEnabled = true
+        webView.isVerticalScrollBarEnabled = true
         webView.isHorizontalScrollBarEnabled = false
+        webView.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         webView.settings.apply {
             javaScriptEnabled = false
             allowFileAccess = false
             allowContentAccess = false
-            loadsImagesAutomatically = false
+            loadsImagesAutomatically = true
             useWideViewPort = false
             loadWithOverviewMode = false
         }
+
+        var downX = 0f
+        var downY = 0f
+        webView.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (dx > dy * 1.35f && dx > 24f) {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    } else {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 view?.post { view.requestLayout() }
@@ -164,7 +192,7 @@ object SaveAndDialogsHelper {
               }
               html, body {
                 margin: 0;
-                padding: 8px 6px 20px 6px;
+                padding: 8px 6px 24px 6px;
                 background: transparent;
                 color: #F8FAFC;
                 font-family: sans-serif;
@@ -186,6 +214,8 @@ object SaveAndDialogsHelper {
             </html>
         """.trimIndent()
 
+        webView.onResume()
+        webView.scrollTo(0, 0)
         webView.loadDataWithBaseURL(null, doc, "text/html", "UTF-8", null)
     }
 
@@ -239,18 +269,10 @@ object SaveAndDialogsHelper {
             )
         }
 
-        val nestedScroll = NestedScrollView(context).apply {
-            isFillViewport = true
+        val wv = WebView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
-            )
-        }
-
-        val wv = WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
         configureBannerWebView(wv, context)
@@ -267,8 +289,7 @@ object SaveAndDialogsHelper {
             }
         })
 
-        nestedScroll.addView(wv)
-        frame.addView(nestedScroll)
+        frame.addView(wv)
         root.addView(tvTitle)
         root.addView(frame)
 
@@ -634,6 +655,7 @@ object SaveAndDialogsHelper {
         val density = context.resources.displayMetrics.density
         val (primaryAccent, secondaryAccent) = resolveThemeAccents(context)
         val amber = ContextCompat.getColor(context, R.color.accent_amber)
+        val red = ContextCompat.getColor(context, R.color.accent_red)
         val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
         val subtleStroke = ContextCompat.getColor(context, R.color.stroke_subtle)
 
@@ -720,16 +742,11 @@ object SaveAndDialogsHelper {
             isFocusable = true
         }
 
-        val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
         val btnBattery = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            val ok = !profile.needsAttention
-            text = if (ok) "Optimizado (${profile.brand})" else "Optimizar para ${profile.brand}"
-            setTextColor(if (ok) secondaryAccent else amber)
             setIconResource(R.drawable.ic_shield_lock)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
             iconPadding = (8 * density).toInt()
             iconSize = (18 * density).toInt()
-            iconTint = ColorStateList.valueOf(if (ok) secondaryAccent else amber)
             setStrokeColor(ColorStateList.valueOf(subtleStroke))
             cornerRadius = (12 * density).toInt()
             isFocusable = true
@@ -742,6 +759,24 @@ object SaveAndDialogsHelper {
             }
             setOnClickListener { showBatteryProtectionDialog(context) }
         }
+
+        val btnPrivateDns = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            setIconResource(R.drawable.ic_settings)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            setStrokeColor(ColorStateList.valueOf(subtleStroke))
+            cornerRadius = (12 * density).toInt()
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (6 * density).toInt()
+            }
+            setOnClickListener { BatteryAndSystemHelper.openPrivateDnsSettings(context) }
+        }
+
         val btnAlwaysVpn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Configurar VPN siempre activa (Sistema)"
             setTextColor(primaryAccent)
@@ -759,6 +794,43 @@ object SaveAndDialogsHelper {
             )
             setOnClickListener { BatteryAndSystemHelper.openVpnSystemSettings(context) }
         }
+
+        fun refreshSettingsStatusButtons() {
+            val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
+            val okBat = profile.isIgnoringBattery && !profile.isBackgroundRestricted
+            btnBattery.text = if (okBat) {
+                "Optimizado (${profile.brand})"
+            } else {
+                "Optimizar para ${profile.brand}"
+            }
+            val batColor = if (okBat) secondaryAccent else amber
+            btnBattery.setTextColor(batColor)
+            btnBattery.iconTint = ColorStateList.valueOf(batColor)
+
+            when (profile.privateDns.mode) {
+                BatteryAndSystemHelper.PrivateDnsMode.OFF -> {
+                    btnPrivateDns.text = "DNS Privado del Celular: Desactivado"
+                    btnPrivateDns.setTextColor(secondaryAccent)
+                    btnPrivateDns.iconTint = ColorStateList.valueOf(secondaryAccent)
+                }
+                BatteryAndSystemHelper.PrivateDnsMode.CUSTOM_HOSTNAME -> {
+                    btnPrivateDns.text = "Desactivar DNS Privado (${profile.privateDns.hostname})"
+                    btnPrivateDns.setTextColor(red)
+                    btnPrivateDns.iconTint = ColorStateList.valueOf(red)
+                }
+                BatteryAndSystemHelper.PrivateDnsMode.AUTOMATIC -> {
+                    btnPrivateDns.text = if (profile.isZteOrMotorola) {
+                        "DNS Privado: Automático (Desactivar en ${profile.brand})"
+                    } else {
+                        "DNS Privado del Celular (Desactivar si falla)"
+                    }
+                    btnPrivateDns.setTextColor(amber)
+                    btnPrivateDns.iconTint = ColorStateList.valueOf(amber)
+                }
+            }
+        }
+
+        refreshSettingsStatusButtons()
 
         listOf(
             sectionHeader("MODO TELEVISOR Y CONTROL REMOTO"),
@@ -778,10 +850,14 @@ object SaveAndDialogsHelper {
             swIpv6,
             sectionHeader("DETECTOR Y OPTIMIZACIÓN DEL EQUIPO"),
             btnBattery,
+            btnPrivateDns,
             btnAlwaysVpn
         ).forEach { box.addView(it) }
 
         scroll.addView(box)
+        scroll.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) scroll.post { refreshSettingsStatusButtons() }
+        }
 
         showDialogTvReady(
             context,
@@ -887,6 +963,11 @@ object SaveAndDialogsHelper {
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
         }
+        val tvStatusDns = TextView(context).apply {
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, (4 * density).toInt(), 0, 0)
+        }
         val tvStatusExtra = TextView(context).apply {
             textSize = 12f
             setPadding(0, (4 * density).toInt(), 0, 0)
@@ -897,6 +978,7 @@ object SaveAndDialogsHelper {
         infoCard.addView(tvDeviceName)
         infoCard.addView(tvAndroidVer)
         infoCard.addView(tvStatusBattery)
+        infoCard.addView(tvStatusDns)
         infoCard.addView(tvStatusExtra)
 
         val tvGuide = TextView(context).apply {
@@ -920,6 +1002,22 @@ object SaveAndDialogsHelper {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = (8 * density).toInt() }
             setOnClickListener { BatteryAndSystemHelper.requestIgnoreBatteryOptimization(context) }
+        }
+
+        val btnPrivateDns = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Desactivar DNS Privado del Celular"
+            setIconResource(R.drawable.ic_settings)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = (8 * density).toInt()
+            iconSize = (18 * density).toInt()
+            setStrokeColor(ColorStateList.valueOf(subtleStroke))
+            cornerRadius = (12 * density).toInt()
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * density).toInt() }
+            setOnClickListener { BatteryAndSystemHelper.openPrivateDnsSettings(context) }
         }
 
         val btnVendor = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
@@ -1004,6 +1102,34 @@ object SaveAndDialogsHelper {
                 btnPrimaryBattery.text = "1. Permitir sin restricciones de batería"
             }
 
+            when (p.privateDns.mode) {
+                BatteryAndSystemHelper.PrivateDnsMode.OFF -> {
+                    tvStatusDns.text = "DNS Privado del celular: Desactivado (Óptimo)"
+                    tvStatusDns.setTextColor(secondaryAccent)
+                    btnPrivateDns.text = "DNS Privado: Desactivado"
+                    btnPrivateDns.setTextColor(secondaryAccent)
+                    btnPrivateDns.iconTint = ColorStateList.valueOf(secondaryAccent)
+                }
+                BatteryAndSystemHelper.PrivateDnsMode.CUSTOM_HOSTNAME -> {
+                    tvStatusDns.text = "DNS Privado activo (${p.privateDns.hostname}) • Suele bloquear la VPN"
+                    tvStatusDns.setTextColor(red)
+                    btnPrivateDns.text = "Desactivar DNS Privado del Celular"
+                    btnPrivateDns.setTextColor(red)
+                    btnPrivateDns.iconTint = ColorStateList.valueOf(red)
+                }
+                BatteryAndSystemHelper.PrivateDnsMode.AUTOMATIC -> {
+                    tvStatusDns.text = if (p.isZteOrMotorola) {
+                        "DNS Privado en Automático • En ${p.brand} suele bloquear la VPN"
+                    } else {
+                        "DNS Privado en Automático • Desactívalo si no conecta"
+                    }
+                    tvStatusDns.setTextColor(amber)
+                    btnPrivateDns.text = "Desactivar DNS Privado del Celular"
+                    btnPrivateDns.setTextColor(amber)
+                    btnPrivateDns.iconTint = ColorStateList.valueOf(amber)
+                }
+            }
+
             val warnings = buildList {
                 if (p.isBackgroundRestricted) {
                     add("El sistema restringió el uso en segundo plano. Cámbialo en Ajustes de Batería.")
@@ -1036,6 +1162,7 @@ object SaveAndDialogsHelper {
         root.addView(infoCard)
         root.addView(tvGuide)
         root.addView(btnPrimaryBattery)
+        root.addView(btnPrivateDns)
         root.addView(btnVendor)
         root.addView(btnAppBattery)
         root.addView(btnAlwaysVpn)
@@ -1053,6 +1180,140 @@ object SaveAndDialogsHelper {
                 .setTitle("Optimizador de Dispositivo")
                 .setView(scroll)
                 .setPositiveButton("Cerrar", null)
+        )
+    }
+
+    fun showZteMotorolaDnsDialog(context: Context) {
+        val profile = BatteryAndSystemHelper.detectDeviceProfile(context)
+        val dnsDesc = if (profile.privateDns.mode == BatteryAndSystemHelper.PrivateDnsMode.CUSTOM_HOSTNAME) {
+            "activado (${profile.privateDns.hostname})"
+        } else {
+            "en modo Automático"
+        }
+
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Aviso para ${profile.brand}: DNS Privado")
+                .setMessage(
+                    "Detectamos un equipo ${profile.displayName} con el 'DNS privado' del sistema $dnsDesc.\n\n" +
+                        "En muchos celulares ZTE y Motorola, esta opción bloquea la conexión VPN o deja la app sin internet.\n\n" +
+                        "Toca 'Desactivar DNS Privado', entra a Red e internet (o Más ajustes de conexión) → DNS privado y selecciona 'Desactivado'."
+                )
+                .setPositiveButton("Desactivar DNS Privado") { _, _ ->
+                    BatteryAndSystemHelper.openPrivateDnsSettings(context)
+                }
+                .setNegativeButton("Entendido", null)
+        )
+    }
+
+    fun showServersGuideDialog(context: Context) {
+        val density = context.resources.displayMetrics.density
+        val (primaryAccent, secondaryAccent) = resolveThemeAccents(context)
+        val amber = ContextCompat.getColor(context, R.color.accent_amber)
+        val txtPrimary = ContextCompat.getColor(context, R.color.text_primary)
+
+        val scroll = ScrollView(context)
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (18 * density).toInt(),
+                (12 * density).toInt(),
+                (18 * density).toInt(),
+                (10 * density).toInt()
+            )
+        }
+
+        val cfCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (14 * density).toInt(),
+                (12 * density).toInt(),
+                (14 * density).toInt(),
+                (12 * density).toInt()
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (12 * density).toInt() }
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#0B201B"))
+                setStroke((1.5f * density).toInt(), secondaryAccent)
+            }
+        }
+        val cfTitle = TextView(context).apply {
+            text = "SERVIDORES CLOUDFLARE (RECOMENDADO)"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(secondaryAccent)
+        }
+        val cfBody = TextView(context).apply {
+            text = "• Máxima estabilidad: funcionan siempre y casi nunca se caen.\n" +
+                "• Única condición: mantener tu chip activo con una recarga mínima (aunque sea $100 o $1.000) cada 2 o máximo 3 meses.\n" +
+                "• Es la opción recomendada para tener internet estable todos los días sin caídas."
+            textSize = 12.8f
+            setTextColor(txtPrimary)
+            setPadding(0, (6 * density).toInt(), 0, 0)
+            setLineSpacing(4f, 1f)
+        }
+        cfCard.addView(cfTitle)
+        cfCard.addView(cfBody)
+
+        val cfrontCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (14 * density).toInt(),
+                (12 * density).toInt(),
+                (14 * density).toInt(),
+                (12 * density).toInt()
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (6 * density).toInt() }
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#1B150A"))
+                setStroke((1.3f * density).toInt(), amber)
+            }
+        }
+        val cfrontTitle = TextView(context).apply {
+            text = "SERVIDORES CLOUDFRONT (SIN RECARGA)"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(amber)
+        }
+        val cfrontBody = TextView(context).apply {
+            text = "• Conecta aunque no recargues nunca tu línea.\n" +
+                "• Desventaja: el método puede caer entre los 7 y 30 días y requerir una actualización del servidor desde el Panel.\n" +
+                "• Si buscas estabilidad continua, te recomendamos usar Cloudflare."
+            textSize = 12.8f
+            setTextColor(txtPrimary)
+            setPadding(0, (6 * density).toInt(), 0, 0)
+            setLineSpacing(4f, 1f)
+        }
+        cfrontCard.addView(cfrontTitle)
+        cfrontCard.addView(cfrontBody)
+
+        val tip = TextView(context).apply {
+            text = "Consejo: si notas que la VPN conecta pero no navega (en ZTE, Motorola u otros equipos), entra a Ajustes → DNS Privado del Celular y déjalo en Desactivado."
+            textSize = 12f
+            setTextColor(primaryAccent)
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        }
+
+        box.addView(cfCard)
+        box.addView(cfrontCard)
+        box.addView(tip)
+        scroll.addView(box)
+
+        showDialogTvReady(
+            context,
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Guía de Servidores")
+                .setView(scroll)
+                .setPositiveButton("Entendido", null)
         )
     }
 
@@ -1093,13 +1354,16 @@ object SaveAndDialogsHelper {
             Tu identificador HWID único:
             $myHwid
             
+            Diferencia entre servidores:
+            • CLOUDFLARE (Recomendado): Funciona siempre y casi nunca cae. Condición: recarga mínima (desde $100 o $1.000) cada 2 o 3 meses como máximo.
+            • CLOUDFRONT: Conecta sin recargar nunca, pero puede caerse cada 7 a 30 días y requerir actualización.
+            
             Funciones principales:
             • Servidores en la nube sincronizados en vivo.
             • Conexión mediante reconocimiento de HWID por defecto.
             • Modo TV automático o manual con auto-conexión.
-            • Carpeta propia: Download/HC YONI/ para guardar e importar archivos .yoni.
-            • Modo Gaming Exclusivo: concentra 100% del internet solo en tus juegos elegidos.
-            • Túnel persistente en proceso separado (:vpn) aunque cierres la app.
+            • Carpeta propia: Download/HC YONI/ para archivos .yoni.
+            • Modo Gaming Exclusivo: 100% de la velocidad solo en tus juegos.
         """.trimIndent()
 
         showDialogTvReady(
