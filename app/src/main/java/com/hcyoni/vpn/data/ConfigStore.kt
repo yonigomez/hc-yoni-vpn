@@ -2,6 +2,7 @@ package com.hcyoni.vpn.data
 
 import android.content.Context
 import com.hcyoni.vpn.model.VpnConfig
+import com.hcyoni.vpn.util.BatteryAndSystemHelper
 import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
@@ -15,6 +16,7 @@ object ConfigStore {
     private const val KEY_PANEL_URL = "panel_base_url"
     private const val KEY_ACTIVE_THEME = "active_theme_id"
     private const val KEY_SEEN_NOTICES = "seen_notice_ids"
+    private const val KEY_TV_MODE = "tv_mode_enabled"
 
     private const val FILE_ACTIVE_CONFIG = "active_config.json"
     private const val FILE_LAST_CONNECTED = "vpn_last_connected.flag"
@@ -27,7 +29,6 @@ object ConfigStore {
         val json = config.toJson(includeSecrets = true)
         writeFileAtomic(File(ctx.filesDir, FILE_ACTIVE_CONFIG), json)
 
-        // Respaldo sincronizado para compatibilidad con arranque
         try {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -50,21 +51,41 @@ object ConfigStore {
             }
         }
 
-        // Migración única desde SharedPreferences antiguo
         val legacyRaw = try {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_CONFIG_JSON, null)
         } catch (_: Exception) {
             null
-        } ?: return VpnConfig()
+        } ?: return VpnConfig(usePanelMode = isTvModeEnabled(ctx))
 
         return try {
             val parsed = VpnConfig.fromJson(legacyRaw)
             writeFileAtomic(file, parsed.toJson(includeSecrets = true))
             parsed
         } catch (_: Exception) {
-            VpnConfig()
+            VpnConfig(usePanelMode = isTvModeEnabled(ctx))
         }
+    }
+
+    fun isTvModeEnabled(context: Context): Boolean {
+        val ctx = context.applicationContext
+        return try {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.contains(KEY_TV_MODE)) {
+                prefs.getBoolean(KEY_TV_MODE, false)
+            } else {
+                BatteryAndSystemHelper.isTvDevice(ctx)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setTvModeEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_TV_MODE, enabled)
+            .apply()
     }
 
     fun setLastConnected(context: Context, connected: Boolean) {
@@ -118,10 +139,6 @@ object ConfigStore {
             .getString(KEY_LAST_CREATOR_TAG, "").orEmpty()
     }
 
-    /**
-     * Se mantiene temporalmente por compatibilidad hasta la Parte 3,
-     * pero nunca guarda ni expone la URL real del Panel al usuario.
-     */
     @Suppress("UNUSED_PARAMETER")
     fun savePanelUrl(context: Context, url: String) {
         try {
