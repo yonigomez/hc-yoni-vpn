@@ -129,5 +129,11 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".vpn.VpnWatchdogReceiver"
+            android:enabled="true"
+            android:exported="false"
+            android:process=":vpn" />
+
     </application>
 </manifest>
