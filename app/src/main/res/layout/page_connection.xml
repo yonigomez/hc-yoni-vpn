@@ -69,7 +69,7 @@
                 app:strokeWidth="1.2dp" />
         </LinearLayout>
 
-        <!-- Lista de Servidores del Panel -->
+        <!-- Lista de Servidores del Panel con Categorías y Máx. 3 visibles -->
         <LinearLayout
             android:id="@+id/cardPanelServers"
             android:layout_width="match_parent"
@@ -107,24 +107,37 @@
                     android:textSize="11.5sp"
                     android:textStyle="bold" />
 
-                <com.google.android.material.button.MaterialButton
+                <!-- Botón Actualizar animable -->
+                <LinearLayout
                     android:id="@+id/btnRefreshPanelServers"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"
+                    android:background="@drawable/bg_status_badge"
+                    android:clickable="true"
+                    android:contentDescription="Actualizar servidores"
                     android:focusable="true"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="Actualizar"
-                    android:textColor="@color/accent_green"
-                    android:textSize="11.5sp"
-                    app:cornerRadius="10dp"
-                    app:icon="@drawable/ic_refresh"
-                    app:iconGravity="textStart"
-                    app:iconPadding="4dp"
-                    app:iconSize="14dp"
-                    app:iconTint="@color/accent_green"
-                    app:strokeColor="@color/stroke_subtle" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="12dp">
+
+                    <ImageView
+                        android:id="@+id/ivRefreshIcon"
+                        android:layout_width="15dp"
+                        android:layout_height="15dp"
+                        android:layout_marginEnd="5dp"
+                        android:contentDescription="Actualizar"
+                        android:src="@drawable/ic_refresh"
+                        app:tint="@color/accent_green" />
+
+                    <TextView
+                        android:id="@+id/tvRefreshText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Actualizar"
+                        android:textColor="@color/accent_green"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
 
             <TextView
@@ -136,11 +149,37 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
-            <LinearLayout
-                android:id="@+id/llPanelServersList"
+            <!-- Categorías horizontales (Todos, Navegación, Juegos, etc.) -->
+            <HorizontalScrollView
+                android:id="@+id/hsvServerCategories"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical" />
+                android:layout_marginBottom="10dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/llServerCategories"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <!-- Contenedor deslizable limitado a 3 tarjetas visibles -->
+            <ScrollView
+                android:id="@+id/scrollPanelServers"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fadeScrollbars="false"
+                android:nestedScrollingEnabled="true"
+                android:overScrollMode="ifContentScrolls"
+                android:scrollbars="vertical">
+
+                <LinearLayout
+                    android:id="@+id/llPanelServersList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+            </ScrollView>
 
             <TextView
                 android:id="@+id/tvPanelServersEmpty"
@@ -148,7 +187,7 @@
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:paddingVertical="18dp"
-                android:text="No hay servidores disponibles todavía. Toca Actualizar cuando tengas conexión."
+                android:text="No hay servidores en esta categoría. Toca Actualizar o cambia de categoría."
                 android:textColor="@color/text_secondary"
                 android:textSize="12.5sp"
                 android:visibility="gone" />
