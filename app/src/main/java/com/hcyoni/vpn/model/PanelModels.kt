@@ -17,7 +17,7 @@ data class PanelNotice(
     val message: String,
     val linkUrl: String = "",
     val createdAt: String = "",
-    val deliveryMode: String = "both" // "in_app", "system", "both"
+    val deliveryMode: String = "both"
 )
 
 data class PanelTheme(
@@ -39,6 +39,7 @@ data class PanelServerItem(
     val id: String,
     val name: String,
     val description: String = "",
+    val category: String = "",
     val icon: String = "🚀",
     val iconUrl: String = "",
     val sshHost: String = "",
@@ -60,6 +61,22 @@ data class PanelServerItem(
     val udpgwPort: Int = 7300,
     val expiryDateMillis: Long = 0L
 ) {
+    fun effectiveCategory(): String {
+        val explicit = category.trim()
+        if (explicit.isNotEmpty()) return explicit
+        val combined = "$name $description".lowercase()
+        return if (combined.contains("juego") ||
+            combined.contains("game") ||
+            combined.contains("gaming") ||
+            combined.contains("free fire") ||
+            combined.contains("ping")
+        ) {
+            "Juegos"
+        } else {
+            "Navegación"
+        }
+    }
+
     fun toVpnConfig(current: VpnConfig): VpnConfig {
         val lockCreds = forceHwidAuth || lockCredentials
         return current.copy(
@@ -97,17 +114,35 @@ data class PanelSyncResponse(
     val storeUrl: String = "",
     val defaultThemeId: String = "",
     val creatorTag: String = "",
+    val categories: List<String> = emptyList(),
     val appUpdate: PanelUpdateInfo? = null,
     val notices: List<PanelNotice> = emptyList(),
     val themes: List<PanelTheme> = emptyList(),
     val servers: List<PanelServerItem> = emptyList()
 ) {
+    fun resolvedCategories(): List<String> {
+        val out = LinkedHashSet<String>()
+        out.add("Todos")
+        if (categories.isNotEmpty()) {
+            categories.map { it.trim() }.filter { it.isNotEmpty() }.forEach { out.add(it) }
+        } else {
+            out.add("Navegación")
+            out.add("Juegos")
+        }
+        servers.forEach { srv ->
+            val cat = srv.effectiveCategory()
+            if (cat.isNotBlank()) out.add(cat)
+        }
+        return out.toList()
+    }
+
     companion object {
         fun fromJson(raw: String): PanelSyncResponse {
             val root = JSONObject(raw)
             val storeUrl = root.optString("storeUrl", "").trim()
             val defaultThemeId = root.optString("defaultThemeId", "").trim()
             val creatorTag = root.optString("creatorTag", "").trim()
+            val cats = parseStringList(root.optJSONArray("categories"))
 
             val updObj = root.optJSONObject("appUpdate")
             val update = if (updObj != null && updObj.optInt("versionCode", 0) > 0) {
@@ -126,11 +161,24 @@ data class PanelSyncResponse(
                 storeUrl = storeUrl,
                 defaultThemeId = defaultThemeId,
                 creatorTag = creatorTag,
+                categories = cats,
                 appUpdate = update,
                 notices = parseNotices(root.optJSONArray("notices")),
                 themes = parseThemes(root.optJSONArray("themes")),
                 servers = parseServers(root.optJSONArray("servers"))
             )
+        }
+
+        private fun parseStringList(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val value = arr.optString(i, "").trim()
+                if (value.isNotEmpty() && !out.any { it.equals(value, ignoreCase = true) }) {
+                    out.add(value)
+                }
+            }
+            return out
         }
 
         private fun parseNotices(arr: JSONArray?): List<PanelNotice> {
@@ -228,6 +276,7 @@ data class PanelSyncResponse(
                         id = o.optString("id", "srv_$i"),
                         name = name,
                         description = o.optString("description", "").trim(),
+                        category = o.optString("category", "").trim(),
                         icon = resolvedEmoji,
                         iconUrl = resolvedIconUrl,
                         sshHost = sshHost,
