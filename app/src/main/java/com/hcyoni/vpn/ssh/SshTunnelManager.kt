@@ -106,7 +106,6 @@ class SshTunnelManager {
         newSession.setConfig("StrictHostKeyChecking", "no")
         newSession.setConfig("Compression", "no")
 
-        // Prioridad de cifrado optimizada por arquitectura (64-bit AES hardware vs 32-bit ligero)
         val is64Bit = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
         val preferredCiphers = if (is64Bit) {
             "aes128-gcm@openssh.com,aes128-ctr,aes256-gcm@openssh.com,aes256-ctr"
@@ -176,8 +175,10 @@ class SshTunnelManager {
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
         })
 
-        newSession.serverAliveInterval = config.keepAliveIntervalSec * 1000
-        newSession.serverAliveCountMax = 4
+        // Latido rápido cada max 12s para mantener vivo el túnel con pantalla apagada
+        val effectiveAliveSec = config.keepAliveIntervalSec.coerceIn(5, 12)
+        newSession.serverAliveInterval = effectiveAliveSec * 1000
+        newSession.serverAliveCountMax = 2
 
         val authMsg = when {
             usingHwidAuto && hideServer -> "Autenticando sesión HWID en servidor protegido..."
@@ -189,7 +190,7 @@ class SshTunnelManager {
         VpnStateBus.log("SSH", authMsg, LogLevel.INFO)
 
         try {
-            newSession.connect(20_000)
+            newSession.connect(15_000)
         } catch (je: JSchException) {
             val msg = je.message.orEmpty()
             val isAuthError = msg.contains("Auth fail", ignoreCase = true) ||
