@@ -1,5 +1,6 @@
 package com.hcyoni.vpn.vpn
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,6 +18,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.hcyoni.vpn.R
@@ -40,19 +42,40 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class HcYoniVpnService : VpnService() {
 
+    private data class TransportInfo(
+        val isEthernet: Boolean,
+        val isWifi: Boolean,
+        val isCellular: Boolean,
+        val hasInternet: Boolean
+    ) {
+        val priority: Int
+            get() = when {
+                isEthernet -> 3
+                isWifi -> 2
+                isCellular -> 1
+                else -> 0
+            }
+    }
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sshManager = SshTunnelManager()
+
+    private val trackedNetworks = ConcurrentHashMap<Network, TransportInfo>()
+    private val networkSignalChannel = Channel<Unit>(Channel.CONFLATED)
 
     private var socksServer: LocalSocks5Server? = null
     private var wifiShareServer: WifiShareProxyServer? = null
@@ -68,25 +91,58 @@ class HcYoniVpnService : VpnService() {
     private var shouldRun = false
 
     @Volatile
+    private var currentMobileDataOnly = false
+
+    @Volatile
     private var runningConfigFingerprint = ""
 
     @Volatile
     private var underlyingNetwork: Network? = null
+
+    @Volatile
+    private var sessionNetwork: Network? = null
+
     private var networkCallbackRegistered = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            underlyingNetwork = network
-            try {
-                setUnderlyingNetworks(arrayOf(network))
-            } catch (_: Exception) {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(network)
+            if (caps == null || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                trackedNetworks[network] = buildTransportInfo(caps)
+                val best = pickBestNetwork(currentMobileDataOnly)
+                updateUnderlyingNetwork(best)
+                networkSignalChannel.trySend(Unit)
             }
         }
 
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+            trackedNetworks[network] = buildTransportInfo(networkCapabilities)
+            val best = pickBestNetwork(currentMobileDataOnly)
+            updateUnderlyingNetwork(best)
+            networkSignalChannel.trySend(Unit)
+        }
+
         override fun onLost(network: Network) {
-            if (underlyingNetwork == network) {
-                underlyingNetwork = null
+            trackedNetworks.remove(network)
+            val best = pickBestNetwork(currentMobileDataOnly)
+            updateUnderlyingNetwork(best)
+
+            val activeSessionNet = sessionNetwork
+            if (shouldRun && activeSessionNet != null && activeSessionNet == network) {
+                sessionNetwork = null
+                VpnStateBus.log(
+                    "Red",
+                    if (best != null) "Cambio de red detectado; reconectando al instante..."
+                    else "Señal de red perdida; esperando señal...",
+                    LogLevel.WARN
+                )
+                serviceScope.launch {
+                    sshManager.disconnect()
+                }
             }
+            networkSignalChannel.trySend(Unit)
         }
     }
 
@@ -111,6 +167,13 @@ class HcYoniVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        if (intent == null && !ConfigStore.wasLastConnected(this)) {
+            VpnWatchdogReceiver.cancelWatchdog(this)
+            cancelQuickReviveCheck()
+            stopForegroundAndSelf()
+            return START_NOT_STICKY
+        }
+
         if (intent?.action == ACTION_REFRESH_WIFI_SHARE) {
             if (!shouldRun) {
                 stopForegroundAndSelf()
@@ -130,6 +193,7 @@ class HcYoniVpnService : VpnService() {
         }
 
         val config = intentConfig ?: ConfigStore.loadConfig(this)
+        currentMobileDataOnly = config.mobileDataOnly
 
         if (intent?.action == ACTION_RECONNECT_TUN || intent?.action == ACTION_SWITCH_SERVER) {
             val validationError = validateSecurityConstraints(config)
@@ -152,6 +216,7 @@ class HcYoniVpnService : VpnService() {
             )
             shouldRun = true
             ConfigStore.setLastConnected(this, true)
+            VpnWatchdogReceiver.scheduleWatchdog(this)
             acquireLocks()
             engineJob?.cancel()
             statsJob?.cancel()
@@ -183,6 +248,7 @@ class HcYoniVpnService : VpnService() {
             shouldRun = true
             runningConfigFingerprint = newFingerprint
             ConfigStore.setLastConnected(this, true)
+            VpnWatchdogReceiver.scheduleWatchdog(this)
             acquireLocks()
             VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
             startEngine(config)
@@ -193,7 +259,9 @@ class HcYoniVpnService : VpnService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (shouldRun) {
-            VpnStateBus.log("VPN", "App minimizada; túnel activo a máxima velocidad", LogLevel.INFO)
+            VpnWatchdogReceiver.scheduleWatchdog(this)
+            scheduleQuickReviveCheck()
+            VpnStateBus.log("VPN", "App cerrada de recientes; túnel y Watchdog activos", LogLevel.INFO)
         }
     }
 
@@ -204,6 +272,7 @@ class HcYoniVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        val shouldReviveByWatchdog = ConfigStore.wasLastConnected(this)
         shouldRun = false
         backgroundPanelSyncJob?.cancel()
         unregisterNetworkTracking()
@@ -212,6 +281,10 @@ class HcYoniVpnService : VpnService() {
         if (VpnStateBus.state.value != VpnState.ERROR) {
             VpnStateBus.resetStats()
             VpnStateBus.updateState(VpnState.DISCONNECTED, "Desconectado")
+        }
+        if (shouldReviveByWatchdog) {
+            VpnWatchdogReceiver.scheduleWatchdog(this)
+            scheduleQuickReviveCheck()
         }
         serviceScope.cancel()
         super.onDestroy()
@@ -238,6 +311,7 @@ class HcYoniVpnService : VpnService() {
                 val resolved = PanelRepository.resolveActivePanelServer(current, sync.response)
                 if (resolved != current) {
                     ConfigStore.saveConfig(this@HcYoniVpnService, resolved)
+                    currentMobileDataOnly = resolved.mobileDataOnly
                     val newFp = buildConfigFingerprint(resolved)
                     if (newFp != runningConfigFingerprint && shouldRun) {
                         runningConfigFingerprint = newFp
@@ -297,7 +371,7 @@ class HcYoniVpnService : VpnService() {
                 return "Archivo restringido a otro dispositivo (HWID no coincide)"
             }
         }
-        if (config.mobileDataOnly && !SecurityAndDeviceHelper.isUsingMobileData(this)) {
+        if (config.mobileDataOnly && isWifiConnectedNow()) {
             return "Este servidor solo permite Datos Móviles (apaga el Wi-Fi)"
         }
         return null
@@ -307,11 +381,12 @@ class HcYoniVpnService : VpnService() {
         engineJob?.cancel()
         engineJob = serviceScope.launch {
             var attempt = 0
-            var quickDrops = 0
+            var consecutiveFailures = 0
 
             while (isActive && shouldRun) {
                 val cfg = ConfigStore.loadConfig(this@HcYoniVpnService).takeIf { it.sshHost.isNotBlank() }
                     ?: initialConfig
+                currentMobileDataOnly = cfg.mobileDataOnly
                 runningConfigFingerprint = buildConfigFingerprint(cfg)
                 VpnStateBus.updateConnectionMeta(cfg.selectedPanelServerId, cfg.profileName)
 
@@ -320,6 +395,22 @@ class HcYoniVpnService : VpnService() {
                     VpnStateBus.log("Seguridad", secError, LogLevel.ERROR)
                     stopWithError(secError)
                     break
+                }
+
+                if (!hasUsablePhysicalNetwork(cfg)) {
+                    consecutiveFailures = 0
+                    val waitMsg = if (cfg.mobileDataOnly) {
+                        "Esperando señal de datos móviles..."
+                    } else {
+                        "Esperando señal de red..."
+                    }
+                    VpnStateBus.updateState(VpnState.RECONNECTING, waitMsg)
+                    updateNotification(waitMsg)
+                    VpnStateBus.log("Red", "$waitMsg (reconexión automática lista)", LogLevel.WARN)
+                    waitForNetworkAvailable(cfg)
+                    if (!isActive || !shouldRun) break
+                    delay(250)
+                    continue
                 }
 
                 attempt++
@@ -337,12 +428,6 @@ class HcYoniVpnService : VpnService() {
                     val sessionDurationMs = runSingleSession(cfg)
                     if (!shouldRun) break
 
-                    if (sessionDurationMs >= 10_000L) {
-                        quickDrops = 0
-                    } else {
-                        quickDrops++
-                    }
-
                     if (sshManager.lastHintIndicatesExpired()) {
                         val expiredMsg = "Tu cuenta está vencida en el servidor. ¡Es hora de renovar!"
                         VpnStateBus.log("Cuenta", "❌ $expiredMsg", LogLevel.ERROR)
@@ -350,16 +435,28 @@ class HcYoniVpnService : VpnService() {
                         break
                     }
 
-                    if (quickDrops >= 2) {
-                        val dropMsg = "El servidor cerró la conexión al instante: tu cuenta puede estar vencida (¡es hora de renovar!) o superó el límite de conexiones."
-                        VpnStateBus.log("Cuenta", "⚠️ $dropMsg", LogLevel.ERROR)
-                        stopWithError("Cuenta vencida o límite superado • ¡Renueva tu acceso!")
+                    if (!cfg.autoReconnect) {
+                        stopVpnCompletely(userInitiated = true)
                         break
                     }
 
-                    if (!cfg.autoReconnect) break
-                    VpnStateBus.log("VPN", "Conexión interrumpida; reintentando en 3s...", LogLevel.WARN)
-                    delay(3_000)
+                    if (sessionDurationMs >= 10_000L) {
+                        consecutiveFailures = 0
+                    } else {
+                        consecutiveFailures++
+                    }
+
+                    if (!hasUsablePhysicalNetwork(cfg)) {
+                        continue
+                    }
+
+                    val pauseMs = when {
+                        consecutiveFailures <= 1 -> 500L
+                        consecutiveFailures == 2 -> 1_500L
+                        else -> 3_000L
+                    }
+                    VpnStateBus.log("VPN", "Conexión interrumpida; reconectando automáticamente...", LogLevel.WARN)
+                    waitOrNetworkSignal(pauseMs)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (authEx: SshAuthException) {
@@ -372,13 +469,27 @@ class HcYoniVpnService : VpnService() {
                     val errMsg = t.message ?: "Error de conexión"
                     VpnStateBus.log("VPN", errMsg, LogLevel.ERROR)
 
-                    if (!shouldRun || !cfg.autoReconnect) {
+                    if (!shouldRun) break
+                    if (!cfg.autoReconnect) {
                         stopWithError(errMsg)
                         break
                     }
+
+                    if (!hasUsablePhysicalNetwork(cfg)) {
+                        consecutiveFailures = 0
+                        continue
+                    }
+
+                    consecutiveFailures++
+                    val retryDelayMs = when (consecutiveFailures) {
+                        1 -> 1_200L
+                        2 -> 2_500L
+                        3 -> 4_000L
+                        else -> 6_000L
+                    }
                     VpnStateBus.updateState(VpnState.RECONNECTING, "Reintentando: $errMsg")
-                    updateNotification("Reconectando en 3.5s...")
-                    delay(3_500)
+                    updateNotification("Reconectando...")
+                    waitOrNetworkSignal(retryDelayMs)
                 }
             }
         }
@@ -387,17 +498,23 @@ class HcYoniVpnService : VpnService() {
     private suspend fun runSingleSession(config: VpnConfig): Long {
         teardownPipeline()
 
+        if (underlyingNetwork == null) {
+            refreshTrackedNetworksSnapshot(config)
+        }
+        sessionNetwork = underlyingNetwork
+
         val protector: (Socket) -> Unit = { socket ->
             protect(socket)
             try {
                 socket.tcpNoDelay = true
+                socket.keepAlive = true
                 socket.trafficClass = 0x10
-                socket.sendBufferSize = 131_072
-                socket.receiveBufferSize = 262_144
+                socket.sendBufferSize = 262_144
+                socket.receiveBufferSize = 524_288
             } catch (_: Exception) {
             }
             try {
-                underlyingNetwork?.bindSocket(socket)
+                (sessionNetwork ?: underlyingNetwork)?.bindSocket(socket)
             } catch (_: Exception) {
             }
         }
@@ -470,7 +587,7 @@ class HcYoniVpnService : VpnService() {
             if (gamingActive) {
                 "Túnel activo en MODO GAMING (${config.gamingAllowedApps.size} app(s) exclusivas)"
             } else {
-                "Túnel TUN activo — Navegación y Juegos listos"
+                "Túnel TUN activo — Navegación y Juegos a máxima velocidad"
             },
             LogLevel.SUCCESS
         )
@@ -479,7 +596,7 @@ class HcYoniVpnService : VpnService() {
         startStatsLoop(socks, connectedAt)
 
         while (shouldRun && sshManager.isConnected() && TProxyService.TProxyIsRunning()) {
-            delay(1_500)
+            delay(1_000)
         }
 
         val durationMs = (System.currentTimeMillis() - connectedAt).coerceAtLeast(0L)
@@ -490,7 +607,7 @@ class HcYoniVpnService : VpnService() {
             } catch (_: Throwable) {
                 false
             }
-            VpnStateBus.log("VPN", "Sesión finalizada (SSH=$sshAlive, TUN=$tunAlive)", LogLevel.WARN)
+            VpnStateBus.log("VPN", "Sesión interrumpida (SSH=$sshAlive, TUN=$tunAlive)", LogLevel.WARN)
         }
 
         statsJob?.cancel()
@@ -554,7 +671,7 @@ class HcYoniVpnService : VpnService() {
             builder.setMetered(false)
         }
 
-        underlyingNetwork?.let { net ->
+        (sessionNetwork ?: underlyingNetwork)?.let { net ->
             try {
                 builder.setUnderlyingNetworks(arrayOf(net))
             } catch (_: Exception) {
@@ -601,10 +718,10 @@ class HcYoniVpnService : VpnService() {
         sb.append("  udp: 'udp'\n")
         sb.append("misc:\n")
         sb.append("  task-stack-size: 86016\n")
-        sb.append("  tcp-buffer-size: 65536\n")
-        sb.append("  udp-recv-buffer-size: 524288\n")
-        sb.append("  udp-copy-buffer-nums: 64\n")
-        sb.append("  max-session-count: 1024\n")
+        sb.append("  tcp-buffer-size: 131072\n")
+        sb.append("  udp-recv-buffer-size: 1048576\n")
+        sb.append("  udp-copy-buffer-nums: 128\n")
+        sb.append("  max-session-count: 2048\n")
         sb.append("  connect-timeout: 10000\n")
         sb.append("  tcp-read-write-timeout: 180000\n")
         sb.append("  udp-read-write-timeout: 45000\n")
@@ -668,6 +785,8 @@ class HcYoniVpnService : VpnService() {
         shouldRun = false
         runningConfigFingerprint = ""
         ConfigStore.setLastConnected(this, false)
+        VpnWatchdogReceiver.cancelWatchdog(this)
+        cancelQuickReviveCheck()
         backgroundPanelSyncJob?.cancel()
         engineJob?.cancel()
         statsJob?.cancel()
@@ -683,6 +802,8 @@ class HcYoniVpnService : VpnService() {
         runningConfigFingerprint = ""
         if (userInitiated) {
             ConfigStore.setLastConnected(this, false)
+            VpnWatchdogReceiver.cancelWatchdog(this)
+            cancelQuickReviveCheck()
         }
         backgroundPanelSyncJob?.cancel()
         engineJob?.cancel()
@@ -701,6 +822,7 @@ class HcYoniVpnService : VpnService() {
     }
 
     private fun teardownPipeline() {
+        sessionNetwork = null
         try {
             if (TProxyService.TProxyIsRunning()) {
                 TProxyService.TProxyStopService()
@@ -731,12 +853,16 @@ class HcYoniVpnService : VpnService() {
     private fun registerNetworkTracking() {
         if (networkCallbackRegistered) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        underlyingNetwork = cm.allNetworks.firstOrNull { net ->
-            val caps = cm.getNetworkCapabilities(net)
-            caps != null &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        for (net in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                trackedNetworks[net] = buildTransportInfo(caps)
+            }
         }
+        underlyingNetwork = pickBestNetwork(currentMobileDataOnly)
+
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -755,7 +881,133 @@ class HcYoniVpnService : VpnService() {
             cm.unregisterNetworkCallback(networkCallback)
         } catch (_: Exception) {
         }
+        trackedNetworks.clear()
         networkCallbackRegistered = false
+    }
+
+    private fun buildTransportInfo(caps: NetworkCapabilities?): TransportInfo {
+        if (caps == null) {
+            return TransportInfo(
+                isEthernet = false,
+                isWifi = false,
+                isCellular = false,
+                hasInternet = true
+            )
+        }
+        return TransportInfo(
+            isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        )
+    }
+
+    private fun pickBestNetwork(mobileOnly: Boolean): Network? {
+        val candidates = trackedNetworks.entries.filter { it.value.hasInternet }
+        if (candidates.isEmpty()) return null
+        if (mobileOnly) {
+            return candidates.firstOrNull { it.value.isCellular }?.key
+        }
+        return candidates.maxByOrNull { it.value.priority }?.key
+    }
+
+    private fun updateUnderlyingNetwork(best: Network?) {
+        underlyingNetwork = best
+        if (tunInterface != null) {
+            try {
+                setUnderlyingNetworks(if (best != null) arrayOf(best) else null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun refreshTrackedNetworksSnapshot(config: VpnConfig) {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        for (net in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                trackedNetworks[net] = buildTransportInfo(caps)
+            }
+        }
+        underlyingNetwork = pickBestNetwork(config.mobileDataOnly)
+    }
+
+    private fun hasUsablePhysicalNetwork(config: VpnConfig): Boolean {
+        if (pickBestNetwork(config.mobileDataOnly) != null) return true
+        refreshTrackedNetworksSnapshot(config)
+        return pickBestNetwork(config.mobileDataOnly) != null
+    }
+
+    private fun isWifiConnectedNow(): Boolean {
+        if (trackedNetworks.values.any { it.isWifi }) return true
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return cm.allNetworks.any { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@any false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+    }
+
+    private suspend fun waitForNetworkAvailable(config: VpnConfig) {
+        while (serviceScope.isActive && shouldRun) {
+            while (networkSignalChannel.tryReceive().isSuccess) {
+                // Limpiar señales previas antes de re-evaluar
+            }
+            if (hasUsablePhysicalNetwork(config)) break
+            withTimeoutOrNull(4_000L) {
+                networkSignalChannel.receive()
+            }
+        }
+    }
+
+    private suspend fun waitOrNetworkSignal(delayMs: Long) {
+        while (networkSignalChannel.tryReceive().isSuccess) {
+            // Limpiar señales previas
+        }
+        withTimeoutOrNull(delayMs) {
+            networkSignalChannel.receive()
+        }
+    }
+
+    private fun scheduleQuickReviveCheck() {
+        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(this, VpnWatchdogReceiver::class.java).apply {
+            action = ACTION_QUICK_WATCHDOG
+        }
+        val pi = PendingIntent.getBroadcast(
+            this,
+            QUICK_WATCHDOG_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        try {
+            am.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 3_000L,
+                pi
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun cancelQuickReviveCheck() {
+        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(this, VpnWatchdogReceiver::class.java).apply {
+            action = ACTION_QUICK_WATCHDOG
+        }
+        val pi = PendingIntent.getBroadcast(
+            this,
+            QUICK_WATCHDOG_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        try {
+            am.cancel(pi)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun acquireLocks() {
@@ -877,6 +1129,8 @@ class HcYoniVpnService : VpnService() {
         const val ACTION_RECONNECT_TUN = "com.hcyoni.vpn.ACTION_RECONNECT_TUN"
         const val ACTION_SWITCH_SERVER = "com.hcyoni.vpn.ACTION_SWITCH_SERVER"
         const val EXTRA_CONFIG_JSON = "extra_config_json"
+        private const val ACTION_QUICK_WATCHDOG = "com.hcyoni.vpn.ACTION_VPN_WATCHDOG_QUICK"
+        private const val QUICK_WATCHDOG_REQUEST_CODE = 7310
         private const val CHANNEL_ID = "hc_yoni_vpn_channel"
         private const val NOTIFICATION_ID = 1001
     }
