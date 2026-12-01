@@ -1,6 +1,8 @@
 package com.hcyoni.vpn.ui
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,22 +12,29 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.ForegroundColorSpan
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,7 +77,9 @@ import com.hcyoni.vpn.util.BatteryAndSystemHelper
 import com.hcyoni.vpn.util.PanelNotificationHelper
 import com.hcyoni.vpn.util.SecurityAndDeviceHelper
 import com.hcyoni.vpn.vpn.HcYoniVpnService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -76,6 +87,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
@@ -95,6 +107,7 @@ class MainActivity : AppCompatActivity() {
     private var panelData: PanelSyncResponse = PanelSyncResponse()
     private var myHwid: String = ""
     private var lastBannerContent = ""
+    private var selectedServerCategory: String = "Todos"
 
     private var activePrimaryColor: Int = Color.CYAN
     private var activeSecondaryColor: Int = Color.GREEN
@@ -106,6 +119,11 @@ class MainActivity : AppCompatActivity() {
     private var syncedDuringCurrentVpn = false
     private var userDisconnectedManually = false
     private var isSyncInProgress = false
+    private var activeSyncIsSilent = true
+    private var activeSyncJob: Job? = null
+    private var refreshIconAnimator: ObjectAnimator? = null
+    private var isManualRefreshAnimating = false
+    private var pendingBatteryPromptOnStart = false
     private var tvFocusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
 
     private var pendingExportConfig: VpnConfig? = null
@@ -124,13 +142,22 @@ class MainActivity : AppCompatActivity() {
         else showMsg("Debes aceptar el permiso VPN para conectar")
     }
 
+    private val batteryOptLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        updateDeviceOptimizerButtonLabel()
+        launchVpnPermissionOrStart()
+    }
+
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
             PanelNotificationHelper.dispatchSystemNoticesIfNeeded(this, panelData.notices)
         }
-        prepareAndStartVpn()
+        val allowBat = pendingBatteryPromptOnStart
+        pendingBatteryPromptOnStart = false
+        prepareAndStartVpn(allowBatteryPrompt = allowBat)
     }
 
     private val importLauncher = registerForActivityResult(
@@ -183,6 +210,7 @@ class MainActivity : AppCompatActivity() {
         initSwipePages()
         initPayloadControls()
         initHostAutoParser()
+        initPanelServersScrollTouch()
         initClickEvents()
         initTvNavigationHooks()
 
@@ -274,6 +302,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopRefreshButtonAnimation()
         TvModeHelper.detachWindowFocusHighlighter(window, tvFocusListener)
         tvFocusListener = null
         bannerBinding.webBannerPage.stopLoading()
@@ -353,7 +382,7 @@ class MainActivity : AppCompatActivity() {
 
         if (cfg.sshHost.isBlank()) return
         if (VpnService.prepare(this) == null || askVpnPermissionIfNeeded) {
-            startConnectionFlow()
+            startConnectionFlow(allowBatteryPrompt = false)
         }
     }
 
@@ -482,6 +511,14 @@ class MainActivity : AppCompatActivity() {
 
         connBinding.ivSectionServersIcon.imageTintList = ColorStateList.valueOf(primary)
         connBinding.tvSectionServersTitle.setTextColor(primary)
+        connBinding.ivRefreshIcon.imageTintList = ColorStateList.valueOf(secondary)
+        connBinding.tvRefreshText.setTextColor(secondary)
+        connBinding.btnRefreshPanelServers.background = GradientDrawable().apply {
+            cornerRadius = 50f * density
+            setColor(Color.parseColor("#B30A1120"))
+            setStroke((1.1f * density).toInt(), withAlpha(secondary, 125))
+        }
+
         connBinding.ivSectionSshIcon.imageTintList = ColorStateList.valueOf(primary)
         connBinding.tvSectionSshTitle.setTextColor(primary)
         connBinding.ivSectionSslIcon.imageTintList = ColorStateList.valueOf(primary)
@@ -546,15 +583,52 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun refreshPanelDataFromNetwork(silent: Boolean, forceUiRefresh: Boolean) {
-        if (isSyncInProgress) return
-        isSyncInProgress = true
+    private fun startRefreshButtonAnimation() {
+        isManualRefreshAnimating = true
+        connBinding.btnRefreshPanelServers.isEnabled = false
+        connBinding.tvRefreshText.text = "Actualizando..."
+        refreshIconAnimator?.cancel()
+        refreshIconAnimator = ObjectAnimator.ofFloat(connBinding.ivRefreshIcon, View.ROTATION, 0f, 360f).apply {
+            duration = 750L
+            repeatCount = ObjectAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            start()
+        }
+    }
 
-        lifecycleScope.launch {
+    private fun stopRefreshButtonAnimation() {
+        if (!isManualRefreshAnimating && refreshIconAnimator == null) return
+        isManualRefreshAnimating = false
+        refreshIconAnimator?.cancel()
+        refreshIconAnimator = null
+        connBinding.ivRefreshIcon.rotation = 0f
+        connBinding.tvRefreshText.text = "Actualizar"
+        connBinding.btnRefreshPanelServers.isEnabled = true
+    }
+
+    private fun refreshPanelDataFromNetwork(silent: Boolean, forceUiRefresh: Boolean) {
+        if (isSyncInProgress) {
+            if (silent) return
+            if (!activeSyncIsSilent) return
+            activeSyncJob?.cancel()
+        }
+
+        isSyncInProgress = true
+        activeSyncIsSilent = silent
+        val minSpinUntilMs = if (!silent) System.currentTimeMillis() + 650L else 0L
+        if (!silent) {
+            startRefreshButtonAnimation()
+        }
+
+        activeSyncJob = lifecycleScope.launch {
             try {
-                if (!silent) showMsg("Actualizando servidores...")
                 val sync = withContext(Dispatchers.IO) {
                     PanelRepository.syncFromPanelLive(this@MainActivity)
+                }
+
+                if (!silent) {
+                    val remaining = minSpinUntilMs - System.currentTimeMillis()
+                    if (remaining > 0L) delay(remaining)
                 }
 
                 if (sync == null) {
@@ -622,8 +696,13 @@ class MainActivity : AppCompatActivity() {
                 if (!silent) {
                     showMsg("Actualizado (${fresh.servers.size} servidores disponibles)")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
                 isSyncInProgress = false
+                if (!silent) {
+                    stopRefreshButtonAnimation()
+                }
             }
         }
     }
@@ -792,6 +871,197 @@ class MainActivity : AppCompatActivity() {
         }.attach()
         binding.tabLayout.post {
             TvModeHelper.prepareInteractiveHierarchy(binding.tabLayout, ConfigStore.isTvModeEnabled(this))
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun initPanelServersScrollTouch() {
+        var downX = 0f
+        var downY = 0f
+        connBinding.scrollPanelServers.setOnTouchListener { v, event ->
+            val canScroll = v.canScrollVertically(-1) || v.canScrollVertically(1)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    if (canScroll) {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (dx > dy * 1.35f && dx > 24f) {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    } else if (canScroll) {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
+    }
+
+    private fun renderPanelServersSection(config: VpnConfig, resetScroll: Boolean) {
+        val allServers = panelData.servers
+        if (allServers.isEmpty()) {
+            connBinding.hsvServerCategories.visibility = View.GONE
+            connBinding.scrollPanelServers.visibility = View.GONE
+            connBinding.tvPanelServersEmpty.visibility = View.VISIBLE
+            connBinding.tvPanelServersEmpty.text = "No hay servidores disponibles todavía. Toca Actualizar."
+            connBinding.tvSelectedPanelServer.text = "Sin servidores disponibles por el momento"
+            return
+        }
+
+        val categories = panelData.resolvedCategories()
+        val matchedCategory = categories.firstOrNull { it.equals(selectedServerCategory, ignoreCase = true) }
+        selectedServerCategory = matchedCategory ?: "Todos"
+
+        connBinding.hsvServerCategories.visibility = View.VISIBLE
+        renderServerCategoryChips(categories)
+
+        val filteredServers = if (selectedServerCategory.equals("Todos", ignoreCase = true)) {
+            allServers
+        } else {
+            allServers.filter { it.effectiveCategory().equals(selectedServerCategory, ignoreCase = true) }
+        }
+
+        val activeMatched = allServers.firstOrNull { it.id == config.selectedPanelServerId }
+        connBinding.tvSelectedPanelServer.text = if (activeMatched != null) {
+            "Activo: ${activeMatched.name} (${activeMatched.effectiveCategory()})"
+        } else {
+            "Toca un servidor de la lista para conectarte"
+        }
+
+        if (filteredServers.isEmpty()) {
+            connBinding.scrollPanelServers.visibility = View.GONE
+            connBinding.tvPanelServersEmpty.visibility = View.VISIBLE
+            connBinding.tvPanelServersEmpty.text =
+                "No hay servidores en '$selectedServerCategory'. Toca Actualizar o cambia de categoría."
+            return
+        }
+
+        connBinding.scrollPanelServers.visibility = View.VISIBLE
+        connBinding.tvPanelServersEmpty.visibility = View.GONE
+
+        PanelUiHelper.populateServerList(
+            this,
+            connBinding.llPanelServersList,
+            filteredServers,
+            config.selectedPanelServerId
+        ) { chosen -> onPanelServerClicked(chosen) }
+
+        adjustPanelServersScrollHeight(filteredServers.size)
+        if (resetScroll) {
+            connBinding.scrollPanelServers.post {
+                connBinding.scrollPanelServers.scrollTo(0, 0)
+            }
+        }
+        TvModeHelper.prepareInteractiveHierarchy(
+            connBinding.llPanelServersList,
+            ConfigStore.isTvModeEnabled(this)
+        )
+    }
+
+    private fun renderServerCategoryChips(categories: List<String>) {
+        val container = connBinding.llServerCategories
+        container.removeAllViews()
+
+        val density = resources.displayMetrics.density
+        val darkText = ContextCompat.getColor(this, R.color.bg_primary)
+        val txtPrimary = ContextCompat.getColor(this, R.color.text_primary)
+        val strokeColor = withAlpha(activePrimaryColor, 100)
+        val tvOn = ConfigStore.isTvModeEnabled(this)
+
+        for (cat in categories) {
+            val isSelected = cat.equals(selectedServerCategory, ignoreCase = true)
+            val pill = TextView(this).apply {
+                text = cat
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                isFocusable = true
+                isClickable = true
+                contentDescription = "Categoría $cat"
+                setTextColor(if (isSelected) darkText else txtPrimary)
+                setPadding(
+                    (14 * density).toInt(),
+                    (7 * density).toInt(),
+                    (14 * density).toInt(),
+                    (7 * density).toInt()
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = (8 * density).toInt()
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = 50f * density
+                    setColor(if (isSelected) activePrimaryColor else Color.parseColor("#B30A1120"))
+                    setStroke(
+                        (1.2f * density).toInt(),
+                        if (isSelected) activePrimaryColor else strokeColor
+                    )
+                }
+                setOnClickListener {
+                    if (!selectedServerCategory.equals(cat, ignoreCase = true)) {
+                        selectedServerCategory = cat
+                        renderPanelServersSection(activeConfig, resetScroll = true)
+                    }
+                }
+            }
+            container.addView(pill)
+        }
+        TvModeHelper.prepareInteractiveHierarchy(container, tvOn)
+    }
+
+    private fun adjustPanelServersScrollHeight(serverCount: Int) {
+        val scroll = connBinding.scrollPanelServers
+        val list = connBinding.llPanelServersList
+        if (serverCount <= 3) {
+            val lp = scroll.layoutParams
+            if (lp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                scroll.layoutParams = lp
+            }
+            return
+        }
+
+        val density = resources.displayMetrics.density
+        val fallbackMaxPx = (242 * density).toInt()
+        if (scroll.layoutParams.height == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            scroll.layoutParams = scroll.layoutParams.apply { height = fallbackMaxPx }
+        }
+
+        list.post {
+            if (list.childCount > 3) {
+                val availWidth = scroll.width.takeIf { it > 0 }
+                    ?: (resources.displayMetrics.widthPixels - (56 * density).toInt())
+                val widthSpec = View.MeasureSpec.makeMeasureSpec(availWidth, View.MeasureSpec.AT_MOST)
+                val zeroSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                var threeCardsHeight = 0
+                for (i in 0 until 3) {
+                    val child = list.getChildAt(i)
+                    if (child.height <= 0) {
+                        child.measure(widthSpec, zeroSpec)
+                    }
+                    val h = if (child.height > 0) child.height else child.measuredHeight
+                    val margins = (child.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+                        it.topMargin + it.bottomMargin
+                    } ?: 0
+                    threeCardsHeight += h + margins
+                }
+                val targetHeight = if (threeCardsHeight > 0) threeCardsHeight else fallbackMaxPx
+                val lp = scroll.layoutParams
+                if (lp.height != targetHeight) {
+                    lp.height = targetHeight
+                    scroll.layoutParams = lp
+                }
+            }
         }
     }
 
@@ -1072,7 +1342,7 @@ class MainActivity : AppCompatActivity() {
                 startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
             } else {
                 userDisconnectedManually = false
-                startConnectionFlow()
+                startConnectionFlow(allowBatteryPrompt = true)
             }
         }
 
@@ -1196,7 +1466,7 @@ class MainActivity : AppCompatActivity() {
         binding.viewPager.setCurrentItem(idx, true)
     }
 
-    private fun startConnectionFlow() {
+    private fun startConnectionFlow(allowBatteryPrompt: Boolean = true) {
         val cfg = collectConfigFromUi().copy(useHwidWhenEmpty = true)
         if (cfg.sshHost.isBlank()) {
             showMsg(
@@ -1210,13 +1480,36 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            pendingBatteryPromptOnStart = allowBatteryPrompt
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
-        prepareAndStartVpn()
+        prepareAndStartVpn(allowBatteryPrompt = allowBatteryPrompt)
     }
 
-    private fun prepareAndStartVpn() {
+    @SuppressLint("BatteryLife")
+    private fun prepareAndStartVpn(allowBatteryPrompt: Boolean = true) {
+        if (allowBatteryPrompt &&
+            !ConfigStore.isTvModeEnabled(this) &&
+            !ConfigStore.hasPromptedBatteryOnce(this) &&
+            !BatteryAndSystemHelper.isIgnoringBatteryOptimizations(this)
+        ) {
+            ConfigStore.markPromptedBatteryOnce(this)
+            val batIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            if (batIntent.resolveActivity(packageManager) != null) {
+                try {
+                    batteryOptLauncher.launch(batIntent)
+                    return
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        launchVpnPermissionOrStart()
+    }
+
+    private fun launchVpnPermissionOrStart() {
         val intent = VpnService.prepare(this)
         if (intent != null) vpnPermLauncher.launch(intent) else startVpnService()
     }
@@ -1292,31 +1585,7 @@ class MainActivity : AppCompatActivity() {
             connBinding.tilPrivateKey.visibility = View.GONE
             connBinding.cardSslProxy.visibility = View.GONE
 
-            val servers = panelData.servers
-            if (servers.isEmpty()) {
-                connBinding.llPanelServersList.visibility = View.GONE
-                connBinding.tvPanelServersEmpty.visibility = View.VISIBLE
-                connBinding.tvSelectedPanelServer.text = "Sin servidores disponibles por el momento"
-            } else {
-                connBinding.llPanelServersList.visibility = View.VISIBLE
-                connBinding.tvPanelServersEmpty.visibility = View.GONE
-                val matched = servers.firstOrNull { it.id == config.selectedPanelServerId }
-                connBinding.tvSelectedPanelServer.text = if (matched != null) {
-                    "Activo: ${matched.name}"
-                } else {
-                    "Toca un servidor de la lista para conectarte"
-                }
-                PanelUiHelper.populateServerList(
-                    this,
-                    connBinding.llPanelServersList,
-                    servers,
-                    config.selectedPanelServerId
-                ) { chosen -> onPanelServerClicked(chosen) }
-                TvModeHelper.prepareInteractiveHierarchy(
-                    connBinding.llPanelServersList,
-                    ConfigStore.isTvModeEnabled(this)
-                )
-            }
+            renderPanelServersSection(config, resetScroll = false)
         } else {
             connBinding.btnModeManual.backgroundTintList = ColorStateList.valueOf(activePrimaryColor)
             connBinding.btnModeManual.setTextColor(dark)
