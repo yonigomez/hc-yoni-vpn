@@ -19,6 +19,7 @@ object ConfigStore {
     private const val KEY_SEEN_NOTICES = "seen_notice_ids"
     private const val KEY_TV_MODE = "tv_mode_enabled"
     private const val KEY_PROMPTED_ZTE_MOTO_DNS = "prompted_zte_moto_dns"
+    private const val KEY_PROMPTED_BATTERY_ONCE = "prompted_battery_once"
 
     private const val FILE_ACTIVE_CONFIG = "active_config.json"
     private const val FILE_LAST_CONNECTED = "vpn_last_connected.flag"
@@ -106,6 +107,22 @@ object ConfigStore {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_PROMPTED_ZTE_MOTO_DNS, true)
+            .apply()
+    }
+
+    fun hasPromptedBatteryOnce(context: Context): Boolean {
+        return try {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PROMPTED_BATTERY_ONCE, false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun markPromptedBatteryOnce(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PROMPTED_BATTERY_ONCE, true)
             .apply()
     }
 
