@@ -1,5 +1,6 @@
 package com.hcyoni.vpn.vpn
 
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -704,7 +705,25 @@ class HcYoniVpnService : VpnService() {
             ?: throw IllegalStateException("Android denegó la creación de la interfaz TUN")
     }
 
+    private fun isConstrainedRamDevice(): Boolean {
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            if (am.isLowRamDevice) return true
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            info.totalMem in 1L..4_600_000_000L
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun writeHevConfigFile(socksPort: Int, config: VpnConfig, logPath: String): File {
+        val lowRam = isConstrainedRamDevice()
+        val tcpBuf = if (lowRam) 65536 else 131072
+        val udpRecvBuf = if (lowRam) 524288 else 1048576
+        val udpCopyNums = if (lowRam) 64 else 128
+        val maxSessions = if (lowRam) 384 else 768
+
         val sb = StringBuilder()
         sb.append("tunnel:\n")
         sb.append("  mtu: 1420\n")
@@ -718,13 +737,14 @@ class HcYoniVpnService : VpnService() {
         sb.append("  udp: 'udp'\n")
         sb.append("misc:\n")
         sb.append("  task-stack-size: 86016\n")
-        sb.append("  tcp-buffer-size: 131072\n")
-        sb.append("  udp-recv-buffer-size: 1048576\n")
-        sb.append("  udp-copy-buffer-nums: 128\n")
-        sb.append("  max-session-count: 2048\n")
+        sb.append("  tcp-buffer-size: ").append(tcpBuf).append('\n')
+        sb.append("  udp-recv-buffer-size: ").append(udpRecvBuf).append('\n')
+        sb.append("  udp-copy-buffer-nums: ").append(udpCopyNums).append('\n')
+        sb.append("  max-session-count: ").append(maxSessions).append('\n')
+        sb.append("  limit-nofile: 65535\n")
         sb.append("  connect-timeout: 10000\n")
-        sb.append("  tcp-read-write-timeout: 180000\n")
-        sb.append("  udp-read-write-timeout: 45000\n")
+        sb.append("  tcp-read-write-timeout: 120000\n")
+        sb.append("  udp-read-write-timeout: 30000\n")
         sb.append("  log-file: '").append(logPath).append("'\n")
         sb.append("  log-level: warn\n")
 
@@ -1106,6 +1126,8 @@ class HcYoniVpnService : VpnService() {
             .setContentTitle(getString(R.string.app_name))
             .setContentText(contentText)
             .setContentIntent(contentPi)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
