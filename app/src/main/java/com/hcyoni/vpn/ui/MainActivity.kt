@@ -120,6 +120,8 @@ class MainActivity : AppCompatActivity() {
     private var userDisconnectedManually = false
     private var isSyncInProgress = false
     private var activeSyncIsSilent = true
+    private var syncTokenCounter = 0L
+    private var activeSyncToken = 0L
     private var activeSyncJob: Job? = null
     private var refreshIconAnimator: ObjectAnimator? = null
     private var isManualRefreshAnimating = false
@@ -613,6 +615,8 @@ class MainActivity : AppCompatActivity() {
             activeSyncJob?.cancel()
         }
 
+        val myToken = ++syncTokenCounter
+        activeSyncToken = myToken
         isSyncInProgress = true
         activeSyncIsSilent = silent
         val minSpinUntilMs = if (!silent) System.currentTimeMillis() + 650L else 0L
@@ -699,9 +703,11 @@ class MainActivity : AppCompatActivity() {
             } catch (ce: CancellationException) {
                 throw ce
             } finally {
-                isSyncInProgress = false
-                if (!silent) {
-                    stopRefreshButtonAnimation()
+                if (myToken == activeSyncToken) {
+                    isSyncInProgress = false
+                    if (!silent) {
+                        stopRefreshButtonAnimation()
+                    }
                 }
             }
         }
