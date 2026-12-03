@@ -339,7 +339,8 @@ class LocalSocks5Server(
 
             coroutineScope {
                 val up = launch {
-                    copyStreamFast(clientIn, sshOut, 32_768) { bytes ->
+                    // 24 KB cabe entero en 1 paquete SSH (~32 KB máx) sin partir subidas pesadas
+                    copyStreamFast(clientIn, sshOut, 24_576) { bytes ->
                         lastActivityMs.set(System.currentTimeMillis())
                         txBytes.addAndGet(bytes)
                     }
@@ -1041,7 +1042,9 @@ class LocalSocks5Server(
     }
 
     companion object {
-        private val NON_GAME_UDP_BLOCK_PORTS = setOf(137, 138, 139, 1900, 5353)
+        // Bloquea QUIC 80/443 para que WhatsApp/YouTube/Chrome usen TCP 443 limpio sin atascar subidas ni UDPGW,
+        // dejando libres todos los puertos de juegos, llamadas y cámaras (Free Fire, WhatsApp Calls, O-KAM Pro).
+        private val NON_GAME_UDP_BLOCK_PORTS = setOf(80, 137, 138, 139, 443, 1900, 5353)
         private const val MAX_ACTIVE_TCP = 160
         private const val MAX_ACTIVE_UDP = 64
     }
