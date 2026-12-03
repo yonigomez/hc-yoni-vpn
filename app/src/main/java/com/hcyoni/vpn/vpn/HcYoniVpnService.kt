@@ -72,6 +72,11 @@ class HcYoniVpnService : VpnService() {
             }
     }
 
+    private data class TunResult(
+        val descriptor: ParcelFileDescriptor,
+        val ipv6Routed: Boolean
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sshManager = SshTunnelManager()
 
@@ -298,7 +303,7 @@ class HcYoniVpnService : VpnService() {
         if (backgroundPanelSyncJob?.isActive == true) return
         backgroundPanelSyncJob = serviceScope.launch {
             while (isActive && shouldRun) {
-                delay(12_000L)
+                delay(30_000L)
                 if (!shouldRun) break
                 if (VpnStateBus.state.value != VpnState.CONNECTED) continue
                 if (VpnStateBus.isUiVisible(this@HcYoniVpnService)) continue
@@ -544,8 +549,8 @@ class HcYoniVpnService : VpnService() {
 
         applyWifiShareState(config)
 
-        val tun = establishTunInterface(config)
-        tunInterface = tun
+        val tunRes = establishTunInterface(config)
+        tunInterface = tunRes.descriptor
 
         val hevLogFile = File(filesDir, "hev.log")
         try {
@@ -553,8 +558,8 @@ class HcYoniVpnService : VpnService() {
         } catch (_: Exception) {
         }
 
-        val yamlFile = writeHevConfigFile(socksPort, config, hevLogFile.absolutePath)
-        val started = TProxyService.TProxyStartService(yamlFile.absolutePath, tun.fd)
+        val yamlFile = writeHevConfigFile(socksPort, tunRes.ipv6Routed, hevLogFile.absolutePath)
+        val started = TProxyService.TProxyStartService(yamlFile.absolutePath, tunRes.descriptor.fd)
         if (!started) {
             throw IllegalStateException("No se pudo iniciar el núcleo nativo hev-socks5-tunnel")
         }
@@ -648,7 +653,7 @@ class HcYoniVpnService : VpnService() {
         }
     }
 
-    private fun establishTunInterface(config: VpnConfig): ParcelFileDescriptor {
+    private fun buildTunBuilder(config: VpnConfig, includeIpv6: Boolean): Builder {
         val primaryDns = if (config.useCustomDns) config.dnsServer.ifBlank { "1.1.1.1" } else "1.1.1.1"
         val secondaryDns = if (config.useCustomDns) config.secondaryDns else "8.8.8.8"
 
@@ -663,7 +668,7 @@ class HcYoniVpnService : VpnService() {
             builder.addDnsServer(secondaryDns)
         }
 
-        if (config.enableIpv6) {
+        if (includeIpv6) {
             builder.addAddress("fc00::1", 128)
             builder.addRoute("::", 0)
         }
@@ -702,9 +707,22 @@ class HcYoniVpnService : VpnService() {
                 }
             }
         }
+        return builder
+    }
 
-        return builder.establish()
-            ?: throw IllegalStateException("Android denegó la creación de la interfaz TUN")
+    private fun establishTunInterface(config: VpnConfig): TunResult {
+        var ipv6Routed = true
+        val pfd = try {
+            buildTunBuilder(config, includeIpv6 = true).establish()
+        } catch (_: Throwable) {
+            if (!config.enableIpv6) {
+                ipv6Routed = false
+                buildTunBuilder(config, includeIpv6 = false).establish()
+            } else {
+                null
+            }
+        } ?: throw IllegalStateException("Android denegó la creación de la interfaz TUN")
+        return TunResult(descriptor = pfd, ipv6Routed = ipv6Routed)
     }
 
     private fun isConstrainedRamDevice(): Boolean {
@@ -719,7 +737,7 @@ class HcYoniVpnService : VpnService() {
         }
     }
 
-    private fun writeHevConfigFile(socksPort: Int, config: VpnConfig, logPath: String): File {
+    private fun writeHevConfigFile(socksPort: Int, ipv6Routed: Boolean, logPath: String): File {
         val lowRam = isConstrainedRamDevice()
         val tcpBuf = if (lowRam) 65536 else 131072
         val udpRecvBuf = if (lowRam) 524288 else 1048576
@@ -730,7 +748,7 @@ class HcYoniVpnService : VpnService() {
         sb.append("tunnel:\n")
         sb.append("  mtu: 1420\n")
         sb.append("  ipv4: 198.18.0.1\n")
-        if (config.enableIpv6) {
+        if (ipv6Routed) {
             sb.append("  ipv6: 'fc00::1'\n")
         }
         sb.append("socks5:\n")
