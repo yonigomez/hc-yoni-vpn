@@ -103,6 +103,9 @@ class HcYoniVpnService : VpnService() {
     @Volatile
     private var sessionNetwork: Network? = null
 
+    @Volatile
+    private var lastSetUnderlyingNetwork: Network? = null
+
     private var networkCallbackRegistered = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -499,19 +502,16 @@ class HcYoniVpnService : VpnService() {
     private suspend fun runSingleSession(config: VpnConfig): Long {
         teardownPipeline()
 
-        if (underlyingNetwork == null) {
-            refreshTrackedNetworksSnapshot(config)
-        }
+        refreshTrackedNetworksSnapshot(config)
         sessionNetwork = underlyingNetwork
 
         val protector: (Socket) -> Unit = { socket ->
             protect(socket)
             try {
                 socket.tcpNoDelay = true
-                socket.keepAlive = true
                 socket.trafficClass = 0x10
-                socket.sendBufferSize = 262_144
-                socket.receiveBufferSize = 524_288
+                socket.sendBufferSize = 131_072
+                socket.receiveBufferSize = 262_144
             } catch (_: Exception) {
             }
             try {
@@ -672,9 +672,11 @@ class HcYoniVpnService : VpnService() {
             builder.setMetered(false)
         }
 
-        (sessionNetwork ?: underlyingNetwork)?.let { net ->
+        val netToUse = sessionNetwork ?: underlyingNetwork
+        netToUse?.let { net ->
             try {
                 builder.setUnderlyingNetworks(arrayOf(net))
+                lastSetUnderlyingNetwork = net
             } catch (_: Exception) {
             }
         }
@@ -722,7 +724,7 @@ class HcYoniVpnService : VpnService() {
         val tcpBuf = if (lowRam) 65536 else 131072
         val udpRecvBuf = if (lowRam) 524288 else 1048576
         val udpCopyNums = if (lowRam) 64 else 128
-        val maxSessions = if (lowRam) 384 else 768
+        val maxSessions = if (lowRam) 512 else 1024
 
         val sb = StringBuilder()
         sb.append("tunnel:\n")
@@ -741,10 +743,9 @@ class HcYoniVpnService : VpnService() {
         sb.append("  udp-recv-buffer-size: ").append(udpRecvBuf).append('\n')
         sb.append("  udp-copy-buffer-nums: ").append(udpCopyNums).append('\n')
         sb.append("  max-session-count: ").append(maxSessions).append('\n')
-        sb.append("  limit-nofile: 65535\n")
         sb.append("  connect-timeout: 10000\n")
-        sb.append("  tcp-read-write-timeout: 120000\n")
-        sb.append("  udp-read-write-timeout: 30000\n")
+        sb.append("  tcp-read-write-timeout: 180000\n")
+        sb.append("  udp-read-write-timeout: 45000\n")
         sb.append("  log-file: '").append(logPath).append("'\n")
         sb.append("  log-level: warn\n")
 
@@ -843,6 +844,7 @@ class HcYoniVpnService : VpnService() {
 
     private fun teardownPipeline() {
         sessionNetwork = null
+        lastSetUnderlyingNetwork = null
         try {
             if (TProxyService.TProxyIsRunning()) {
                 TProxyService.TProxyStopService()
@@ -928,14 +930,20 @@ class HcYoniVpnService : VpnService() {
         if (mobileOnly) {
             return candidates.firstOrNull { it.value.isCellular }?.key
         }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val active = cm?.activeNetwork
+        if (active != null && trackedNetworks[active]?.hasInternet == true) {
+            return active
+        }
         return candidates.maxByOrNull { it.value.priority }?.key
     }
 
     private fun updateUnderlyingNetwork(best: Network?) {
         underlyingNetwork = best
-        if (tunInterface != null) {
+        if (tunInterface != null && best != null && best != lastSetUnderlyingNetwork) {
             try {
-                setUnderlyingNetworks(if (best != null) arrayOf(best) else null)
+                setUnderlyingNetworks(arrayOf(best))
+                lastSetUnderlyingNetwork = best
             } catch (_: Exception) {
             }
         }
