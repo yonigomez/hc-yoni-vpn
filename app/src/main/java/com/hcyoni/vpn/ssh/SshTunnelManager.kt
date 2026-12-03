@@ -105,6 +105,8 @@ class SshTunnelManager {
 
         newSession.setConfig("StrictHostKeyChecking", "no")
         newSession.setConfig("Compression", "no")
+        // Sube el búfer interno de descarga de JSch de 32 KB a 1 MB para descargas rápidas
+        newSession.setConfig("max_input_buffer_size", "1048576")
 
         val is64Bit = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
         val preferredCiphers = if (is64Bit) {
