@@ -175,10 +175,10 @@ class SshTunnelManager {
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
         })
 
-        // Latido rápido cada max 12s para mantener vivo el túnel con pantalla apagada
-        val effectiveAliveSec = config.keepAliveIntervalSec.coerceIn(5, 12)
+        // Latido estable (25s por defecto, 3 reintentos) para máxima fluidez sin falsos cortes en 4G/Cloudflare
+        val effectiveAliveSec = config.keepAliveIntervalSec.coerceIn(10, 60)
         newSession.serverAliveInterval = effectiveAliveSec * 1000
-        newSession.serverAliveCountMax = 2
+        newSession.serverAliveCountMax = 3
 
         val authMsg = when {
             usingHwidAuto && hideServer -> "Autenticando sesión HWID en servidor protegido..."
