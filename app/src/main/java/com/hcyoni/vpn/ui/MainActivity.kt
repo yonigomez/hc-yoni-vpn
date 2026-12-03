@@ -1435,6 +1435,9 @@ class MainActivity : AppCompatActivity() {
             )
             ConfigStore.saveConfig(this, imported)
             applyConfigToUi(imported)
+            if (imported.configNote.isBlank()) {
+                switchToConnectionTab()
+            }
             VpnStateBus.log("Config", "Archivo '${imported.profileName}' importado", LogLevel.SUCCESS)
             showMsg("Servidor '${imported.profileName}' importado")
         } catch (e: Exception) {
@@ -1537,8 +1540,18 @@ class MainActivity : AppCompatActivity() {
             .ifBlank { panelData.creatorTag }
             .ifBlank { "by: Yoni Gómez" }
         binding.tvLockedBadge.visibility = if (config.hasAnyLock()) View.VISIBLE else View.GONE
-        connBinding.tvLockNoticeSsh.visibility =
-            if (config.lockServerAndProxy || config.lockCredentials || config.forceHwidAuth) View.VISIBLE else View.GONE
+
+        val hasAnyCredOrSrvLock = config.lockServerAndProxy || config.lockCredentials || config.forceHwidAuth
+        connBinding.tvLockNoticeSsh.visibility = if (hasAnyCredOrSrvLock) View.VISIBLE else View.GONE
+        if (hasAnyCredOrSrvLock) {
+            connBinding.tvLockNoticeSsh.text = when {
+                config.forceHwidAuth -> "Servidor protegido • Conexión por HWID"
+                config.lockServerAndProxy && !config.lockCredentials ->
+                    "Servidor y payload protegidos • Puedes editar Usuario y Clave"
+                else -> "Servidor protegido por el creador"
+            }
+        }
+
         payloadBinding.tvPayloadLockedBanner.visibility = if (config.lockPayload) View.VISIBLE else View.GONE
 
         if (config.expiryDateMillis > 0L) {
@@ -1613,26 +1626,33 @@ class MainActivity : AppCompatActivity() {
 
         connBinding.etProfileName.setText(config.profileName)
 
-        if (config.lockServerAndProxy || config.usePanelMode) {
+        val sshHostLocked = config.lockServerAndProxy || config.usePanelMode
+        val proxyLocked = (config.lockServerAndProxy && !config.unlockProxy) || config.usePanelMode
+
+        if (sshHostLocked) {
             connBinding.etSshHost.setText("Servidor protegido")
             connBinding.etSshPort.setText("***")
-            connBinding.etProxyHost.setText("Protegido")
-            connBinding.etProxyPort.setText("***")
             connBinding.etSniHost.setText("Protegido")
         } else {
             connBinding.etSshHost.setText(config.sshHost)
             connBinding.etSshPort.setText(config.sshPort.toString())
-            connBinding.etProxyHost.setText(config.proxyHost)
-            connBinding.etProxyPort.setText(config.proxyPort.toString())
             connBinding.etSniHost.setText(config.sniHost)
         }
-        val srvEditable = !config.lockServerAndProxy && !config.usePanelMode
-        connBinding.etSshHost.isEnabled = srvEditable
-        connBinding.etSshPort.isEnabled = srvEditable
-        connBinding.etProxyHost.isEnabled = srvEditable
-        connBinding.etProxyPort.isEnabled = srvEditable
-        connBinding.etSniHost.isEnabled = srvEditable
-        connBinding.switchUseTls.isEnabled = srvEditable
+
+        if (proxyLocked) {
+            connBinding.etProxyHost.setText("Protegido")
+            connBinding.etProxyPort.setText("***")
+        } else {
+            connBinding.etProxyHost.setText(config.proxyHost)
+            connBinding.etProxyPort.setText(config.proxyPort.toString())
+        }
+
+        connBinding.etSshHost.isEnabled = !sshHostLocked
+        connBinding.etSshPort.isEnabled = !sshHostLocked
+        connBinding.etSniHost.isEnabled = !sshHostLocked
+        connBinding.switchUseTls.isEnabled = !sshHostLocked
+        connBinding.etProxyHost.isEnabled = !proxyLocked
+        connBinding.etProxyPort.isEnabled = !proxyLocked
         connBinding.switchUseTls.isChecked = config.useTls
         connBinding.tilSniHost.visibility = if (config.useTls) View.VISIBLE else View.GONE
 
@@ -1692,14 +1712,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun collectConfigFromUi(): VpnConfig {
-        val srvLocked = activeConfig.lockServerAndProxy || activeConfig.usePanelMode
+        val sshHostLocked = activeConfig.lockServerAndProxy || activeConfig.usePanelMode
+        val proxyLocked = (activeConfig.lockServerAndProxy && !activeConfig.unlockProxy) || activeConfig.usePanelMode
         val credLocked = activeConfig.lockCredentials || activeConfig.forceHwidAuth
         val payLocked = activeConfig.lockPayload
 
-        val rawHost = if (srvLocked) activeConfig.sshHost else connBinding.etSshHost.text?.toString()?.trim().orEmpty()
+        val rawHost = if (sshHostLocked) activeConfig.sshHost else connBinding.etSshHost.text?.toString()?.trim().orEmpty()
         var cleanHost = rawHost
         var portFromHost: Int? = null
-        if (!srvLocked && rawHost.contains(":") && !rawHost.contains(";") && rawHost.count { it == ':' } == 1) {
+        if (!sshHostLocked && rawHost.contains(":") && !rawHost.contains(";") && rawHost.count { it == ':' } == 1) {
             val parts = rawHost.split(":")
             val p = parts[1].trim().toIntOrNull()
             if (p != null && p in 1..65535) {
@@ -1708,9 +1729,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val sshPort = if (srvLocked) activeConfig.sshPort else (portFromHost ?: connBinding.etSshPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 22)
-        val proxyHost = if (srvLocked) activeConfig.proxyHost else connBinding.etProxyHost.text?.toString()?.trim().orEmpty()
-        val proxyPort = if (srvLocked) activeConfig.proxyPort else (connBinding.etProxyPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 80)
+        val sshPort = if (sshHostLocked) activeConfig.sshPort else (portFromHost ?: connBinding.etSshPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 22)
+        val proxyHost = if (proxyLocked) activeConfig.proxyHost else connBinding.etProxyHost.text?.toString()?.trim().orEmpty()
+        val proxyPort = if (proxyLocked) activeConfig.proxyPort else (connBinding.etProxyPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 80)
 
         return activeConfig.copy(
             profileName = if (activeConfig.usePanelMode) {
@@ -1722,8 +1743,8 @@ class MainActivity : AppCompatActivity() {
             sshPort = sshPort,
             proxyHost = proxyHost,
             proxyPort = proxyPort,
-            useTls = if (srvLocked) activeConfig.useTls else connBinding.switchUseTls.isChecked,
-            sniHost = if (srvLocked) activeConfig.sniHost else connBinding.etSniHost.text?.toString()?.trim().orEmpty(),
+            useTls = if (sshHostLocked) activeConfig.useTls else connBinding.switchUseTls.isChecked,
+            sniHost = if (sshHostLocked) activeConfig.sniHost else connBinding.etSniHost.text?.toString()?.trim().orEmpty(),
             username = if (credLocked) activeConfig.username else connBinding.etUsername.text?.toString()?.trim().orEmpty(),
             password = if (credLocked) activeConfig.password else connBinding.etPassword.text?.toString().orEmpty(),
             privateKey = if (credLocked) activeConfig.privateKey else connBinding.etPrivateKey.text?.toString().orEmpty(),
