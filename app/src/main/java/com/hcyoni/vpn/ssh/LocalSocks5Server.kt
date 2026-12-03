@@ -1,6 +1,7 @@
 package com.hcyoni.vpn.ssh
 
 import com.hcyoni.vpn.model.LogLevel
+import com.jcraft.jsch.Channel
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.CancellationException
@@ -21,6 +22,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.lang.reflect.Field
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -37,6 +39,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -147,8 +150,8 @@ class LocalSocks5Server(
                     val client = server.accept()
                     try {
                         client.tcpNoDelay = true
-                        client.receiveBufferSize = 131_072
-                        client.sendBufferSize = 131_072
+                        client.receiveBufferSize = 262_144
+                        client.sendBufferSize = 262_144
                     } catch (_: Throwable) {
                     }
                     activeSockets.add(client)
@@ -320,6 +323,7 @@ class LocalSocks5Server(
             channel.setPort(destPort)
             channel.setOrgIPAddress("127.0.0.1")
             channel.setOrgPort(client.port)
+            boostChannelWindow(channel)
 
             val sshIn = channel.inputStream
             val sshOut = channel.outputStream
@@ -339,8 +343,7 @@ class LocalSocks5Server(
 
             coroutineScope {
                 val up = launch {
-                    // 24 KB cabe entero en 1 paquete SSH (~32 KB máx) sin partir subidas pesadas
-                    copyStreamFast(clientIn, sshOut, 24_576) { bytes ->
+                    copyStreamUpCoalesced(clientIn, sshOut, 24_576) { bytes ->
                         lastActivityMs.set(System.currentTimeMillis())
                         txBytes.addAndGet(bytes)
                     }
@@ -403,6 +406,15 @@ class LocalSocks5Server(
                 } catch (_: Throwable) {
                 }
             }
+        }
+    }
+
+    private fun boostChannelWindow(channel: ChannelDirectTCPIP) {
+        try {
+            fieldLwsizeMax?.setInt(channel, 0x200000)
+            fieldLwsize?.setInt(channel, 0x200000)
+            fieldLmpsize?.setInt(channel, 0x8000)
+        } catch (_: Throwable) {
         }
     }
 
@@ -978,6 +990,48 @@ class LocalSocks5Server(
         }
     }
 
+    private fun copyStreamUpCoalesced(
+        input: InputStream,
+        output: OutputStream,
+        bufSize: Int,
+        onBytes: (Long) -> Unit
+    ) {
+        val buffer = ByteArray(bufSize)
+        var pendingFlushBytes = 0
+        try {
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                output.write(buffer, 0, read)
+                onBytes(read.toLong())
+                pendingFlushBytes += read
+
+                if (pendingFlushBytes >= 24_576) {
+                    output.flush()
+                    pendingFlushBytes = 0
+                } else if (input.available() <= 0) {
+                    if (read >= 1200) {
+                        LockSupport.parkNanos(350_000L)
+                    }
+                    if (input.available() <= 0) {
+                        output.flush()
+                        pendingFlushBytes = 0
+                    }
+                }
+            }
+        } catch (_: EOFException) {
+        } catch (_: IOException) {
+        } catch (_: Throwable) {
+        } finally {
+            if (pendingFlushBytes > 0) {
+                try {
+                    output.flush()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     private fun copyStreamFast(
         input: InputStream,
         output: OutputStream,
@@ -1042,10 +1096,32 @@ class LocalSocks5Server(
     }
 
     companion object {
-        // Bloquea QUIC 80/443 para que WhatsApp/YouTube/Chrome usen TCP 443 limpio sin atascar subidas ni UDPGW,
-        // dejando libres todos los puertos de juegos, llamadas y cámaras (Free Fire, WhatsApp Calls, O-KAM Pro).
         private val NON_GAME_UDP_BLOCK_PORTS = setOf(80, 137, 138, 139, 443, 1900, 5353)
         private const val MAX_ACTIVE_TCP = 160
         private const val MAX_ACTIVE_UDP = 64
+
+        private val fieldLwsizeMax: Field? by lazy {
+            try {
+                Channel::class.java.getDeclaredField("lwsize_max").apply { isAccessible = true }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private val fieldLwsize: Field? by lazy {
+            try {
+                Channel::class.java.getDeclaredField("lwsize").apply { isAccessible = true }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private val fieldLmpsize: Field? by lazy {
+            try {
+                Channel::class.java.getDeclaredField("lmpsize").apply { isAccessible = true }
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 }
