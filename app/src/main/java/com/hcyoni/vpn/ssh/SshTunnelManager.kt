@@ -105,8 +105,7 @@ class SshTunnelManager {
 
         newSession.setConfig("StrictHostKeyChecking", "no")
         newSession.setConfig("Compression", "no")
-        // 256 KB equilibrado: 8x más rápido que 32 KB sin saturar la cola de canales
-        newSession.setConfig("max_input_buffer_size", "262144")
+        newSession.setConfig("max_input_buffer_size", "131072")
 
         val is64Bit = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
         val preferredCiphers = if (is64Bit) {
