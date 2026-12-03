@@ -67,6 +67,7 @@ data class VpnConfig(
     val excludedApps: Set<String> = emptySet(),
     val lockPayload: Boolean = false,
     val lockServerAndProxy: Boolean = false,
+    val unlockProxy: Boolean = false,
     val lockCredentials: Boolean = false,
     val mobileDataOnly: Boolean = false,
     val blockRoot: Boolean = false,
@@ -114,6 +115,7 @@ data class VpnConfig(
         obj.put("gamingModeOnly", gamingModeOnly)
         obj.put("lockPayload", lockPayload)
         obj.put("lockServerAndProxy", lockServerAndProxy)
+        obj.put("unlockProxy", unlockProxy)
         obj.put("lockCredentials", lockCredentials)
         obj.put("mobileDataOnly", mobileDataOnly)
         obj.put("blockRoot", blockRoot)
@@ -186,6 +188,7 @@ data class VpnConfig(
                 excludedApps = excluded,
                 lockPayload = obj.optBoolean("lockPayload", false),
                 lockServerAndProxy = obj.optBoolean("lockServerAndProxy", false),
+                unlockProxy = obj.optBoolean("unlockProxy", false),
                 lockCredentials = obj.optBoolean("lockCredentials", false),
                 mobileDataOnly = obj.optBoolean("mobileDataOnly", false),
                 blockRoot = obj.optBoolean("blockRoot", false),
