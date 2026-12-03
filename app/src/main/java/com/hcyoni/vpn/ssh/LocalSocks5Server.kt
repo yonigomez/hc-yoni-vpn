@@ -1,7 +1,6 @@
 package com.hcyoni.vpn.ssh
 
 import com.hcyoni.vpn.model.LogLevel
-import com.jcraft.jsch.Channel
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.CancellationException
@@ -22,12 +21,9 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.lang.reflect.Field
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
@@ -62,7 +58,7 @@ class LocalSocks5Server(
     )
 
     private class DohKeepAliveConn(
-        val rawSocket: Socket,
+        val channel: ChannelDirectTCPIP,
         val tlsSocket: SSLSocket,
         val input: BufferedInputStream,
         val output: OutputStream,
@@ -71,9 +67,9 @@ class LocalSocks5Server(
     ) {
         fun isUsable(nowMs: Long): Boolean {
             return !tlsSocket.isClosed &&
-                !rawSocket.isClosed &&
-                rawSocket.isConnected &&
-                (nowMs - lastUsedMs) < 12_000L
+                channel.isConnected &&
+                !channel.isClosed &&
+                (nowMs - lastUsedMs) < 10_000L
         }
 
         fun closeQuietly() {
@@ -82,7 +78,7 @@ class LocalSocks5Server(
             } catch (_: Throwable) {
             }
             try {
-                rawSocket.close()
+                channel.disconnect()
             } catch (_: Throwable) {
             }
         }
@@ -175,10 +171,9 @@ class LocalSocks5Server(
             }
         }
 
-        // Pre-calentar 1 túnel DNS DoH al arrancar para que el primer dominio abra al instante
         scope.launch {
             openDohConnection("1.1.1.1", "cloudflare-dns.com")?.let { conn ->
-                if (!dohPool.offerFirst(conn)) conn.closeQuietly()
+                if (dohPool.size < 2) dohPool.offerFirst(conn) else conn.closeQuietly()
             }
         }
         return listeningPort
@@ -320,8 +315,7 @@ class LocalSocks5Server(
             return
         }
 
-        val isInternalDoh = destPort == 443 && (destHost == "1.1.1.1" || destHost == "8.8.8.8")
-        if (!isInternalDoh && activeTcpCount.incrementAndGet() > MAX_ACTIVE_TCP) {
+        if (activeTcpCount.incrementAndGet() > MAX_ACTIVE_TCP) {
             activeTcpCount.decrementAndGet()
             try {
                 sendSocksReply(clientOut, 0x01)
@@ -337,16 +331,15 @@ class LocalSocks5Server(
             channel.setPort(destPort)
             channel.setOrgIPAddress("127.0.0.1")
             channel.setOrgPort(client.port)
-            setBalancedChannelWindow(channel)
 
             val sshIn = channel.inputStream
             val sshOut = channel.outputStream
-            channel.connect(7_000)
+            channel.connect(8_000)
             activeChannels.add(channel)
 
             sendSocksReply(clientOut, 0x00)
 
-            if (!isInternalDoh && loggedFirstSuccess.compareAndSet(false, true)) {
+            if (loggedFirstSuccess.compareAndSet(false, true)) {
                 val targetLabel = if (hideServerDetails) "destino remoto" else "$destHost:$destPort"
                 onLog("Primer enlace TCP activo hacia $targetLabel", LogLevel.SUCCESS)
             }
@@ -357,7 +350,7 @@ class LocalSocks5Server(
 
             coroutineScope {
                 val up = launch {
-                    copyStreamFast(clientIn, sshOut, 16_384) { bytes ->
+                    copyStreamFast(clientIn, sshOut, 32_768) { bytes ->
                         lastActivityMs.set(System.currentTimeMillis())
                         txBytes.addAndGet(bytes)
                     }
@@ -368,7 +361,7 @@ class LocalSocks5Server(
                     }
                 }
                 val down = launch {
-                    copyStreamFast(sshIn, clientOut, 32_768) { bytes ->
+                    copyStreamFast(sshIn, clientOut, 65_536) { bytes ->
                         lastActivityMs.set(System.currentTimeMillis())
                         rxBytes.addAndGet(bytes)
                     }
@@ -404,7 +397,7 @@ class LocalSocks5Server(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            if (!isInternalDoh && !loggedFirstSuccess.get() && destPort != 80) {
+            if (!loggedFirstSuccess.get() && destPort != 80) {
                 logRateLimited("Enlace TCP no abierto ($destPort): ${t.message ?: "cerrado"}")
             }
             try {
@@ -412,9 +405,7 @@ class LocalSocks5Server(
             } catch (_: Throwable) {
             }
         } finally {
-            if (!isInternalDoh) {
-                activeTcpCount.decrementAndGet()
-            }
+            activeTcpCount.decrementAndGet()
             if (channel != null) {
                 activeChannels.remove(channel)
                 try {
@@ -422,15 +413,6 @@ class LocalSocks5Server(
                 } catch (_: Throwable) {
                 }
             }
-        }
-    }
-
-    private fun setBalancedChannelWindow(channel: ChannelDirectTCPIP) {
-        // 256 KB por canal (2x por defecto) sin tocar lmpsize: más rápido y compatible con Dropbear/OpenSSH
-        try {
-            fieldLwsizeMax?.setInt(channel, 0x40000)
-            fieldLwsize?.setInt(channel, 0x40000)
-        } catch (_: Throwable) {
         }
     }
 
@@ -721,7 +703,7 @@ class LocalSocks5Server(
         val existing = inFlightDns.putIfAbsent(cacheKey, leaderFuture)
         if (existing != null) {
             val shared = try {
-                existing.get(5_000L, TimeUnit.MILLISECONDS)
+                existing.get(4_500L, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
                 null
             }
@@ -763,13 +745,20 @@ class LocalSocks5Server(
     }
 
     private fun resolveDnsUncached(query: ByteArray): ByteArray? {
+        val now = System.currentTimeMillis()
         if (useCustomDns) {
-            val now = System.currentTimeMillis()
             if (now >= tcp53BlockedUntilMs.get()) {
                 val tcpResp = resolveDnsOverSshTcp(query, listOf(dnsPrimary, dnsSecondary))
                 if (tcpResp != null) return tcpResp
                 tcp53BlockedUntilMs.set(now + 180_000L)
             }
+            return resolveDnsOverHttps443(query)
+        }
+
+        if (now >= tcp53BlockedUntilMs.get()) {
+            val tcpResp = resolveDnsOverSshTcp(query, listOf("1.1.1.1", "8.8.8.8"))
+            if (tcpResp != null) return tcpResp
+            tcp53BlockedUntilMs.set(now + 600_000L)
         }
         return resolveDnsOverHttps443(query)
     }
@@ -925,33 +914,29 @@ class LocalSocks5Server(
     }
 
     private fun openDohConnection(ip: String, hostHeader: String): DohKeepAliveConn? {
-        val port = listeningPort
-        val session = sessionProvider()
-        if (port <= 0 || session == null || !session.isConnected) return null
+        val session = sessionProvider() ?: return null
+        if (!session.isConnected) return null
 
-        val addrBytes = if (ip == "1.1.1.1") {
-            byteArrayOf(1, 1, 1, 1)
-        } else {
-            byteArrayOf(8, 8, 8, 8)
-        }
-
-        var rawSock: Socket? = null
+        var ch: ChannelDirectTCPIP? = null
         var tlsSock: SSLSocket? = null
         return try {
-            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
-            rawSock = Socket(proxy)
-            rawSock.tcpNoDelay = true
-            rawSock.soTimeout = 3_500
-            val targetAddr = InetAddress.getByAddress(ip, addrBytes)
-            rawSock.connect(InetSocketAddress(targetAddr, 443), 3_500)
+            ch = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+            ch.setHost(ip)
+            ch.setPort(443)
+            ch.setOrgIPAddress("127.0.0.1")
+            ch.setOrgPort(443)
+            val chIn = ch.inputStream
+            val chOut = ch.outputStream
+            ch.connect(3_500)
 
+            val adapter = ChannelSocketAdapter(ch, chIn, chOut)
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            tlsSock = factory.createSocket(rawSock, hostHeader, 443, true) as SSLSocket
+            tlsSock = factory.createSocket(adapter, hostHeader, 443, true) as SSLSocket
             tlsSock.soTimeout = 3_500
             tlsSock.startHandshake()
 
             DohKeepAliveConn(
-                rawSocket = rawSock,
+                channel = ch,
                 tlsSocket = tlsSock,
                 input = BufferedInputStream(tlsSock.inputStream, 8192),
                 output = tlsSock.outputStream,
@@ -963,7 +948,7 @@ class LocalSocks5Server(
             } catch (_: Throwable) {
             }
             try {
-                rawSock?.close()
+                ch?.disconnect()
             } catch (_: Throwable) {
             }
             null
@@ -1012,7 +997,6 @@ class LocalSocks5Server(
                     DataInputStream(conn.input).readFully(buf)
                     buf
                 }
-                connectionClose -> readUntilEofLimited(conn.input, 16_384)
                 else -> null
             } ?: return null
 
@@ -1026,17 +1010,6 @@ class LocalSocks5Server(
         } catch (_: Throwable) {
             return null
         }
-    }
-
-    private fun readUntilEofLimited(input: InputStream, maxLen: Int): ByteArray? {
-        val out = ByteArrayOutputStream(512)
-        val buf = ByteArray(1024)
-        while (out.size() < maxLen) {
-            val n = input.read(buf, 0, minOf(buf.size, maxLen - out.size()))
-            if (n <= 0) break
-            out.write(buf, 0, n)
-        }
-        return if (out.size() > 0) out.toByteArray() else null
     }
 
     private fun readHttpLine(input: InputStream): String? {
@@ -1110,25 +1083,36 @@ class LocalSocks5Server(
         }
     }
 
+    private class ChannelSocketAdapter(
+        private val channel: ChannelDirectTCPIP,
+        private val input: InputStream,
+        private val output: OutputStream
+    ) : Socket() {
+        @Volatile
+        private var closedFlag = false
+        private var timeoutMs = 0
+
+        override fun getInputStream(): InputStream = input
+        override fun getOutputStream(): OutputStream = output
+        override fun isConnected(): Boolean = channel.isConnected && !closedFlag
+        override fun isClosed(): Boolean = closedFlag || channel.isClosed
+        override fun setSoTimeout(timeout: Int) {
+            timeoutMs = timeout
+        }
+
+        override fun getSoTimeout(): Int = timeoutMs
+        override fun close() {
+            closedFlag = true
+            try {
+                channel.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     companion object {
         private val NON_GAME_UDP_BLOCK_PORTS = setOf(80, 137, 138, 139, 443, 1900, 5353)
         private const val MAX_ACTIVE_TCP = 160
         private const val MAX_ACTIVE_UDP = 64
-
-        private val fieldLwsizeMax: Field? by lazy {
-            try {
-                Channel::class.java.getDeclaredField("lwsize_max").apply { isAccessible = true }
-            } catch (_: Throwable) {
-                null
-            }
-        }
-
-        private val fieldLwsize: Field? by lazy {
-            try {
-                Channel::class.java.getDeclaredField("lwsize").apply { isAccessible = true }
-            } catch (_: Throwable) {
-                null
-            }
-        }
     }
 }
