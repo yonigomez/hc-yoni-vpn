@@ -456,7 +456,7 @@ class LocalSocks5Server(
                         Thread.currentThread().priority = Thread.MAX_PRIORITY
                     } catch (_: Throwable) {
                     }
-                    val buf = ByteArray(4096)
+                    val buf = ByteArray(8192)
                     while (isActive && !udpSocket.isClosed) {
                         try {
                             val packet = DatagramPacket(buf, buf.size)
@@ -1041,7 +1041,7 @@ class LocalSocks5Server(
     }
 
     companion object {
-        private val NON_GAME_UDP_BLOCK_PORTS = setOf(80, 137, 138, 139, 443, 1900, 5353)
+        private val NON_GAME_UDP_BLOCK_PORTS = setOf(137, 138, 139, 1900, 5353)
         private const val MAX_ACTIVE_TCP = 160
         private const val MAX_ACTIVE_UDP = 64
     }
