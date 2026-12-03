@@ -56,7 +56,7 @@ class BadVpnUdpgwClient(
             }
         }
     )
-    private val sendQueue = ArrayBlockingQueue<ByteArray>(512)
+    private val sendQueue = ArrayBlockingQueue<ByteArray>(1024)
 
     private val flowsByConId = ConcurrentHashMap<Int, FlowEntry>()
     private val conidByKey = ConcurrentHashMap<FlowKey, Int>()
@@ -186,7 +186,7 @@ class BadVpnUdpgwClient(
                             if (out != null) {
                                 out.write(frame)
                                 var batched = 0
-                                while (batched < 24) {
+                                while (batched < 32) {
                                     val next = sendQueue.poll() ?: break
                                     out.write(next)
                                     batched++
