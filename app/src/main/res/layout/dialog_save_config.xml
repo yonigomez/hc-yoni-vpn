@@ -29,52 +29,72 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="4dp"
+            android:layout_marginBottom="6dp"
             android:text="BLOQUEOS Y AUTENTICACIÓN"
             android:textColor="@color/accent_cyan"
             android:textSize="11sp"
             android:textStyle="bold" />
 
+        <RadioGroup
+            android:id="@+id/rgLockMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <RadioButton
+                android:id="@+id/rbLockAll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:checked="true"
+                android:paddingVertical="4dp"
+                android:text="Bloquear Todo (payload, servidor, proxy y usuario/clave)"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbLockKeepUserPass"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingVertical="4dp"
+                android:text="Bloquear Payload, Host, Puerto y Proxy (solo Usuario y Contraseña editables)"
+                android:textColor="@color/accent_cyan"
+                android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbLockPayloadOnly"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingVertical="4dp"
+                android:text="Bloquear solo Payload (dejar servidor y usuario libres)"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbLockHwidAuth"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingVertical="4dp"
+                android:text="Bloquear Todo + Conexión por reconocimiento de HWID"
+                android:textColor="@color/accent_cyan"
+                android:textSize="13sp" />
+        </RadioGroup>
+
         <CheckBox
-            android:id="@+id/cbLockAll"
+            android:id="@+id/cbClearCredsOnExport"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:checked="true"
-            android:text="Bloquear Todo (payload, servidor, usuario y proxy)"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <CheckBox
-            android:id="@+id/cbLockPayloadOnly"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Bloquear solo Payload (dejar servidor libre)"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <CheckBox
-            android:id="@+id/cbUnlockUserPass"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Dejar Usuario y Contraseña editables"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+            android:text="Dejar Usuario y Clave vacíos (para que el cliente ponga los suyos)"
+            android:textColor="@color/accent_green"
+            android:textSize="12.5sp"
+            android:visibility="gone" />
 
         <CheckBox
             android:id="@+id/cbUnlockProxy"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Dejar Proxy remoto editable"
+            android:text="Dejar Proxy HTTP y Puerto editables (Host SSH sigue bloqueado)"
             android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <CheckBox
-            android:id="@+id/cbAuthWithHwid"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Conexión mediante reconocimiento de HWID"
-            android:textColor="@color/accent_cyan"
-            android:textSize="13sp" />
+            android:textSize="12.5sp" />
 
         <TextView
             android:layout_width="wrap_content"
