@@ -105,8 +105,8 @@ class SshTunnelManager {
 
         newSession.setConfig("StrictHostKeyChecking", "no")
         newSession.setConfig("Compression", "no")
-        // Sube el búfer interno de descarga de JSch de 32 KB a 1 MB para descargas rápidas
-        newSession.setConfig("max_input_buffer_size", "1048576")
+        // 256 KB equilibrado: 8x más rápido que 32 KB sin saturar la cola de canales
+        newSession.setConfig("max_input_buffer_size", "262144")
 
         val is64Bit = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
         val preferredCiphers = if (is64Bit) {
@@ -177,7 +177,6 @@ class SshTunnelManager {
             override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
         })
 
-        // Latido estable (25s por defecto, 3 reintentos) para máxima fluidez sin falsos cortes en 4G/Cloudflare
         val effectiveAliveSec = config.keepAliveIntervalSec.coerceIn(10, 60)
         newSession.serverAliveInterval = effectiveAliveSec * 1000
         newSession.serverAliveCountMax = 3
