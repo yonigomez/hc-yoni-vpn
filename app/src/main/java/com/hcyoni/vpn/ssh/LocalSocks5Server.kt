@@ -88,9 +88,9 @@ class LocalSocks5Server(
     private val activeUdpCount = AtomicInteger(0)
 
     private val executor = ThreadPoolExecutor(
-        12,
-        260,
-        35L,
+        16,
+        380,
+        45L,
         TimeUnit.SECONDS,
         SynchronousQueue(),
         ThreadFactory { runnable ->
@@ -147,8 +147,8 @@ class LocalSocks5Server(
                     val client = server.accept()
                     try {
                         client.tcpNoDelay = true
-                        client.receiveBufferSize = 65_536
-                        client.sendBufferSize = 65_536
+                        client.receiveBufferSize = 131_072
+                        client.sendBufferSize = 131_072
                     } catch (_: Throwable) {
                     }
                     activeSockets.add(client)
@@ -293,7 +293,7 @@ class LocalSocks5Server(
             return
         }
 
-        if (destPort == 853 || isNonRoutableIpString(destHost)) {
+        if (destPort == 853 || isBlockedSpecialHost(destHost)) {
             sendSocksReply(clientOut, 0x05)
             return
         }
@@ -323,7 +323,7 @@ class LocalSocks5Server(
 
             val sshIn = channel.inputStream
             val sshOut = channel.outputStream
-            channel.connect(7_000)
+            channel.connect(8_000)
             activeChannels.add(channel)
 
             sendSocksReply(clientOut, 0x00)
@@ -421,8 +421,8 @@ class LocalSocks5Server(
 
         val udpSocket = try {
             DatagramSocket(0, InetAddress.getByName("127.0.0.1")).apply {
-                receiveBufferSize = 65_536
-                sendBufferSize = 65_536
+                receiveBufferSize = 131_072
+                sendBufferSize = 131_072
                 trafficClass = 0x10
             }
         } catch (t: Throwable) {
@@ -582,7 +582,7 @@ class LocalSocks5Server(
         if (atyp == 0x04 && !enableIpv6) return
 
         val knownInet = directInet
-        if (knownInet != null && isNonRoutableAddress(knownInet)) return
+        if (knownInet != null && isBlockedSpecialAddress(knownInet)) return
 
         val socksAddrHeader = data.copyOfRange(3, headerEnd)
         if (knownInet != null) {
@@ -597,11 +597,11 @@ class LocalSocks5Server(
             )
         } else if (domainToResolve != null) {
             val host = domainToResolve
-            if (isNonRoutableIpString(host)) return
+            if (isBlockedSpecialHost(host)) return
             parentScope.launch {
                 try {
                     val resolved = resolveDomainViaTunnel(host) ?: return@launch
-                    if (isNonRoutableAddress(resolved)) return@launch
+                    if (isBlockedSpecialAddress(resolved)) return@launch
                     udpgwClient.sendUdpPacket(
                         udpSocket = udpSocket,
                         clientAddr = clientAddr,
@@ -617,18 +617,13 @@ class LocalSocks5Server(
         }
     }
 
-    private fun isNonRoutableIpString(host: String): Boolean {
+    private fun isBlockedSpecialHost(host: String): Boolean {
         val h = host.trim().lowercase()
         if (h.isEmpty()) return true
         if (h == "localhost" || h == "198.18.0.2") return true
         if (h.contains(':')) {
             val clean = h.removePrefix("[").substringBefore(']').substringBefore('%')
-            return clean == "::" ||
-                clean == "::1" ||
-                clean.startsWith("fe80:") ||
-                clean.startsWith("fc") ||
-                clean.startsWith("fd") ||
-                clean.startsWith("ff")
+            return clean == "::" || clean == "::1" || clean.startsWith("ff")
         }
         val parts = h.split('.')
         if (parts.size != 4) return false
@@ -637,28 +632,17 @@ class LocalSocks5Server(
         val c = parts[2].toIntOrNull() ?: return false
         val d = parts[3].toIntOrNull() ?: return false
         if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
-        return a == 0 ||
-            a == 10 ||
-            a == 127 ||
-            a >= 224 ||
-            (a == 169 && b == 254) ||
-            (a == 192 && b == 168) ||
-            (a == 172 && b in 16..31)
+        return a == 0 || a == 127 || a >= 224
     }
 
-    private fun isNonRoutableAddress(addr: InetAddress): Boolean {
-        if (addr.isAnyLocalAddress ||
-            addr.isLoopbackAddress ||
-            addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress ||
-            addr.isMulticastAddress
-        ) {
+    private fun isBlockedSpecialAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isMulticastAddress) {
             return true
         }
         val raw = addr.address
         if (raw.size == 4) {
             val first = raw[0].toInt() and 0xFF
-            if (first == 0 || first == 10 || first == 127 || first >= 224) return true
+            if (first == 0 || first == 127 || first >= 224) return true
         }
         return false
     }
@@ -1058,7 +1042,7 @@ class LocalSocks5Server(
 
     companion object {
         private val NON_GAME_UDP_BLOCK_PORTS = setOf(80, 137, 138, 139, 443, 1900, 5353)
-        private const val MAX_ACTIVE_TCP = 80
-        private const val MAX_ACTIVE_UDP = 44
+        private const val MAX_ACTIVE_TCP = 160
+        private const val MAX_ACTIVE_UDP = 64
     }
 }
