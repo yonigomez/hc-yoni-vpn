@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -341,11 +342,24 @@ object SaveAndDialogsHelper {
         var chosenExpiryMs = 0L
         val dateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
 
-        dlg.cbLockAll.setOnCheckedChangeListener { _, checked ->
-            if (checked) dlg.cbLockPayloadOnly.isChecked = false
+        fun refreshLockModeExtras(checkedId: Int) {
+            val isKeepUserPass = checkedId == R.id.rbLockKeepUserPass
+            val isPayloadOnly = checkedId == R.id.rbLockPayloadOnly
+
+            dlg.cbClearCredsOnExport.visibility = if (isKeepUserPass) View.VISIBLE else View.GONE
+            if (isPayloadOnly) {
+                dlg.cbUnlockProxy.isChecked = false
+                dlg.cbUnlockProxy.isEnabled = false
+                dlg.cbUnlockProxy.alpha = 0.55f
+            } else {
+                dlg.cbUnlockProxy.isEnabled = true
+                dlg.cbUnlockProxy.alpha = 1.0f
+            }
         }
-        dlg.cbLockPayloadOnly.setOnCheckedChangeListener { _, checked ->
-            if (checked) dlg.cbLockAll.isChecked = false
+
+        refreshLockModeExtras(dlg.rgLockMode.checkedRadioButtonId)
+        dlg.rgLockMode.setOnCheckedChangeListener { _, checkedId ->
+            refreshLockModeExtras(checkedId)
         }
 
         dlg.cbLockHwid.setOnCheckedChangeListener { _, checked ->
@@ -404,10 +418,13 @@ object SaveAndDialogsHelper {
                     val rawName = dlg.etSaveFilename.text?.toString()?.trim().orEmpty().ifBlank { "hc-yoni" }
                     val cleanName = if (rawName.endsWith(".yoni", ignoreCase = true)) rawName else "$rawName.yoni"
 
-                    val authWithHwid = dlg.cbAuthWithHwid.isChecked
-                    val lockPayload = dlg.cbLockAll.isChecked || dlg.cbLockPayloadOnly.isChecked
-                    val lockServer = dlg.cbLockAll.isChecked && !dlg.cbUnlockProxy.isChecked
-                    val lockCreds = authWithHwid || (dlg.cbLockAll.isChecked && !dlg.cbUnlockUserPass.isChecked)
+                    val modeId = dlg.rgLockMode.checkedRadioButtonId
+                    val authWithHwid = modeId == R.id.rbLockHwidAuth
+                    val lockPayload = true
+                    val lockServer = modeId != R.id.rbLockPayloadOnly
+                    val unlockProxy = lockServer && dlg.cbUnlockProxy.isChecked
+                    val lockCreds = (modeId == R.id.rbLockAll) || authWithHwid
+                    val clearCredsForClient = (modeId == R.id.rbLockKeepUserPass) && dlg.cbClearCredsOnExport.isChecked
                     val allowWifi = dlg.cbAllowWifiShare.isChecked
 
                     val targetHwid = if (dlg.cbLockHwid.isChecked) {
@@ -444,15 +461,16 @@ object SaveAndDialogsHelper {
                     val secured = baseConfig.copy(
                         usePanelMode = false,
                         selectedPanelServerId = "",
-                        username = if (authWithHwid) "" else baseConfig.username,
-                        password = if (authWithHwid) "" else baseConfig.password,
-                        privateKey = if (authWithHwid) "" else baseConfig.privateKey,
+                        username = if (authWithHwid || clearCredsForClient) "" else baseConfig.username,
+                        password = if (authWithHwid || clearCredsForClient) "" else baseConfig.password,
+                        privateKey = if (authWithHwid || clearCredsForClient) "" else baseConfig.privateKey,
                         useHwidWhenEmpty = true,
                         forceHwidAuth = authWithHwid,
                         allowWifiShare = allowWifi,
                         wifiShareEnabled = if (allowWifi) baseConfig.wifiShareEnabled else false,
                         lockPayload = lockPayload,
                         lockServerAndProxy = lockServer,
+                        unlockProxy = unlockProxy,
                         lockCredentials = lockCreds,
                         mobileDataOnly = dlg.cbMobileDataOnly.isChecked,
                         blockRoot = dlg.cbBlockRoot.isChecked,
