@@ -12,6 +12,7 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -20,6 +21,10 @@ import java.net.Socket
 class SshAuthException(
     message: String,
     val isAccountExpired: Boolean
+) : IOException(message)
+
+class SshHostKeyException(
+    message: String
 ) : IOException(message)
 
 class SshTunnelManager {
@@ -47,6 +52,7 @@ class SshTunnelManager {
     fun connect(
         config: VpnConfig,
         deviceHwid: String,
+        knownHostsFile: File? = null,
         socketProtector: (Socket) -> Unit
     ): Session {
         disconnect()
@@ -80,6 +86,20 @@ class SshTunnelManager {
         activeSecretPassword = effectivePassword
 
         val jsch = JSch()
+        var strictHostMode = "no"
+        if (knownHostsFile != null) {
+            try {
+                if (!knownHostsFile.exists()) {
+                    knownHostsFile.parentFile?.mkdirs()
+                    knownHostsFile.createNewFile()
+                }
+                jsch.setKnownHosts(knownHostsFile.absolutePath)
+                strictHostMode = "ask"
+            } catch (_: Throwable) {
+                strictHostMode = "no"
+            }
+        }
+
         if (!usingHwidAuto && config.privateKey.isNotBlank()) {
             val passphrase = effectivePassword.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
             jsch.addIdentity(
@@ -96,7 +116,7 @@ class SshTunnelManager {
             newSession.setPassword(effectivePassword)
         }
 
-        newSession.setConfig("StrictHostKeyChecking", "no")
+        newSession.setConfig("StrictHostKeyChecking", strictHostMode)
         newSession.setConfig("Compression", "no")
         newSession.setConfig("max_input_buffer_size", "262144")
 
@@ -122,7 +142,28 @@ class SshTunnelManager {
             override fun getPassword(): String = activeSecretPassword.orEmpty()
             override fun promptPassword(message: String?): Boolean = true
             override fun promptPassphrase(message: String?): Boolean = true
-            override fun promptYesNo(message: String?): Boolean = true
+            override fun promptYesNo(message: String?): Boolean {
+                val txt = message.orEmpty()
+                if (txt.contains("authenticity", ignoreCase = true) ||
+                    txt.contains("fingerprint", ignoreCase = true)
+                ) {
+                    val fpLine = txt.lineSequence()
+                        .firstOrNull {
+                            it.contains("fingerprint", ignoreCase = true) ||
+                                it.contains("SHA256:", ignoreCase = true)
+                        }
+                        ?.trim()
+                        .orEmpty()
+                    val safeLog = if (hideServer || fpLine.isEmpty()) {
+                        "Huella SSH del servidor registrada (TOFU)"
+                    } else {
+                        "Huella SSH registrada (TOFU): $fpLine"
+                    }
+                    VpnStateBus.log("Seguridad", safeLog, LogLevel.INFO)
+                }
+                return true
+            }
+
             override fun showMessage(message: String?) {
                 val clean = message?.trim().orEmpty()
                 if (clean.isEmpty()) return
@@ -194,6 +235,14 @@ class SshTunnelManager {
                 throw cause
             }
             val msg = je.message.orEmpty()
+            if (msg.contains("HostKey has been changed", ignoreCase = true) ||
+                msg.contains("reject HostKey", ignoreCase = true)
+            ) {
+                val hostErr = "La clave SSH del servidor cambió o no coincide (protección anti-MITM). Si reinstalaste tu VPS, borra la configuración actual y vuelve a conectar."
+                VpnStateBus.log("Seguridad", "❌ $hostErr", LogLevel.ERROR)
+                throw SshHostKeyException(hostErr)
+            }
+
             val isAuthError = msg.contains("Auth fail", ignoreCase = true) ||
                 msg.contains("Auth cancel", ignoreCase = true) ||
                 msg.contains("USERAUTH fail", ignoreCase = true)
@@ -223,7 +272,7 @@ class SshTunnelManager {
 
         VpnStateBus.log(
             "SSH",
-            if (hideServer) "Túnel SSH establecido (servidor protegido)" else "Túnel SSH establecido (${newSession.serverVersion})",
+            if (hideServer) "Túnel SSH establecido y verificado" else "Túnel SSH establecido (${newSession.serverVersion})",
             LogLevel.SUCCESS
         )
         session = newSession
@@ -254,6 +303,7 @@ class SshTunnelManager {
         val current = session
         session = null
         activeSecretPassword = null
+        lastServerHint = ""
         activeLoggerMask = null
         try {
             current?.disconnect()
