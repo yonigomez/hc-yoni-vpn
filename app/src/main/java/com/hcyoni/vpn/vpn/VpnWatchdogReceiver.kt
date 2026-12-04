@@ -53,7 +53,8 @@ class VpnWatchdogReceiver : BroadcastReceiver() {
             val obj = JSONObject(stateFile.readText(Charsets.UTF_8))
             val pid = obj.optInt("pid", -1)
             val stName = obj.optString("state", VpnState.DISCONNECTED.name)
-            if (pid <= 0 || stName == VpnState.DISCONNECTED.name || stName == VpnState.ERROR.name) {
+            val st = VpnState.entries.firstOrNull { it.name == stName } ?: VpnState.DISCONNECTED
+            if (pid <= 0 || !st.isActiveTunnel()) {
                 false
             } else {
                 val cmdFile = File("/proc/$pid/cmdline")
