@@ -29,6 +29,12 @@ class SshTunnelManager {
         private set
 
     @Volatile
+    private var activeConnectingSocket: Socket? = null
+
+    @Volatile
+    private var activeSecretPassword: String? = null
+
+    @Volatile
     var lastServerHint: String = ""
         private set
 
@@ -50,24 +56,8 @@ class SshTunnelManager {
         val hideServer = config.lockServerAndProxy || config.usePanelMode
         val hideCreds = config.lockCredentials || config.forceHwidAuth
 
-        JSch.setLogger(object : Logger {
-            override fun isEnabled(level: Int): Boolean = level >= Logger.WARN
-            override fun log(level: Int, message: String?) {
-                if (message.isNullOrBlank()) return
-                val lower = message.lowercase()
-                if (lower.contains("expir") || lower.contains("vencid") || lower.contains("disconnect")) {
-                    lastServerHint = message
-                }
-                if (hideServer && (message.contains("Permanently added", ignoreCase = true) ||
-                        (config.sshHost.isNotBlank() && message.contains(config.sshHost, ignoreCase = true)))
-                ) {
-                    VpnStateBus.log("SSH", "Llave del servidor verificada", LogLevel.INFO)
-                    return
-                }
-                val mapped = if (level >= Logger.ERROR) LogLevel.ERROR else LogLevel.WARN
-                VpnStateBus.log("SSH", message, mapped)
-            }
-        })
+        activeLoggerMask = hideServer to config.sshHost
+        installGlobalLoggerOnce()
 
         val usingHwidAuto = config.forceHwidAuth || (
             config.useHwidWhenEmpty &&
@@ -87,15 +77,18 @@ class SshTunnelManager {
             VpnStateBus.log("SSH", "Autenticando con HWID ($deviceHwid)", LogLevel.INFO)
         }
 
+        activeSecretPassword = effectivePassword
+
         val jsch = JSch()
         if (!usingHwidAuto && config.privateKey.isNotBlank()) {
-            val passphrase = config.password.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+            val passphrase = effectivePassword.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
             jsch.addIdentity(
                 "hcyoni_key",
                 config.privateKey.trim().toByteArray(Charsets.UTF_8),
                 null,
                 passphrase
             )
+            passphrase?.fill(0)
         }
 
         val newSession = jsch.getSession(effectiveUsername, config.sshHost.trim(), config.sshPort)
@@ -105,7 +98,7 @@ class SshTunnelManager {
 
         newSession.setConfig("StrictHostKeyChecking", "no")
         newSession.setConfig("Compression", "no")
-        newSession.setConfig("max_input_buffer_size", "131072")
+        newSession.setConfig("max_input_buffer_size", "262144")
 
         val is64Bit = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
         val preferredCiphers = if (is64Bit) {
@@ -125,8 +118,8 @@ class SshTunnelManager {
         )
 
         newSession.userInfo = object : UserInfo, UIKeyboardInteractive {
-            override fun getPassphrase(): String = effectivePassword
-            override fun getPassword(): String = effectivePassword
+            override fun getPassphrase(): String = activeSecretPassword.orEmpty()
+            override fun getPassword(): String = activeSecretPassword.orEmpty()
             override fun promptPassword(message: String?): Boolean = true
             override fun promptPassphrase(message: String?): Boolean = true
             override fun promptYesNo(message: String?): Boolean = true
@@ -152,7 +145,8 @@ class SshTunnelManager {
                     .trim()
                 if (info.isNotEmpty()) lastServerHint = info
                 val count = prompt?.size ?: 0
-                return Array(count) { effectivePassword }
+                val pass = activeSecretPassword.orEmpty()
+                return Array(count) { pass }
             }
         }
 
@@ -161,6 +155,7 @@ class SshTunnelManager {
                 return PayloadInjector.connectAndInject(
                     config = config,
                     socketProtector = socketProtector,
+                    onSocketCreated = { sock -> activeConnectingSocket = sock },
                     onLog = { msg, level -> VpnStateBus.log("Payload", msg, level) }
                 )
             }
@@ -192,6 +187,12 @@ class SshTunnelManager {
         try {
             newSession.connect(15_000)
         } catch (je: JSchException) {
+            activeConnectingSocket = null
+            activeSecretPassword = null
+            val cause = je.cause
+            if (cause is ProxyRejectedException) {
+                throw cause
+            }
             val msg = je.message.orEmpty()
             val isAuthError = msg.contains("Auth fail", ignoreCase = true) ||
                 msg.contains("Auth cancel", ignoreCase = true) ||
@@ -212,6 +213,12 @@ class SshTunnelManager {
                 throw SshAuthException(badCredsTxt, isAccountExpired = false)
             }
             throw je
+        } catch (t: Throwable) {
+            activeConnectingSocket = null
+            activeSecretPassword = null
+            throw t
+        } finally {
+            activeConnectingSocket = null
         }
 
         VpnStateBus.log(
@@ -223,14 +230,64 @@ class SshTunnelManager {
         return newSession
     }
 
+    fun sendKeepAliveProbe(): Boolean {
+        val current = session ?: return false
+        if (!current.isConnected) return false
+        return try {
+            current.sendKeepAliveMsg()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun isConnected(): Boolean = session?.isConnected == true
 
     fun disconnect() {
+        val connecting = activeConnectingSocket
+        activeConnectingSocket = null
+        try {
+            connecting?.close()
+        } catch (_: Throwable) {
+        }
+
         val current = session
         session = null
+        activeSecretPassword = null
+        activeLoggerMask = null
         try {
             current?.disconnect()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var loggerInstalled = false
+
+        @Volatile
+        private var activeLoggerMask: Pair<Boolean, String>? = null
+
+        private fun installGlobalLoggerOnce() {
+            if (loggerInstalled) return
+            loggerInstalled = true
+            JSch.setLogger(object : Logger {
+                override fun isEnabled(level: Int): Boolean = level >= Logger.WARN
+                override fun log(level: Int, message: String?) {
+                    if (message.isNullOrBlank()) return
+                    val mask = activeLoggerMask
+                    val hideServer = mask?.first ?: false
+                    val sshHost = mask?.second.orEmpty()
+                    if (hideServer && (message.contains("Permanently added", ignoreCase = true) ||
+                            (sshHost.isNotBlank() && message.contains(sshHost, ignoreCase = true)))
+                    ) {
+                        VpnStateBus.log("SSH", "Llave del servidor verificada", LogLevel.INFO)
+                        return
+                    }
+                    val mapped = if (level >= Logger.ERROR) LogLevel.ERROR else LogLevel.WARN
+                    VpnStateBus.log("SSH", message, mapped)
+                }
+            })
         }
     }
 }
