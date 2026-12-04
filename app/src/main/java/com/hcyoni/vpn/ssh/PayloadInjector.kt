@@ -32,9 +32,14 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlin.random.Random
 
+class ProxyRejectedException(
+    val statusCode: Int,
+    message: String
+) : IOException(message)
+
 object PayloadInjector {
 
-    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val CONNECT_TIMEOUT_MS = 12_000
     private const val RESPONSE_TIMEOUT_MS = 10_000
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
@@ -64,6 +69,7 @@ object PayloadInjector {
     fun connectAndInject(
         config: VpnConfig,
         socketProtector: (Socket) -> Unit,
+        onSocketCreated: ((Socket) -> Unit)? = null,
         onLog: (String, LogLevel) -> Unit
     ): Socket {
         val hideServer = config.lockServerAndProxy
@@ -89,10 +95,12 @@ object PayloadInjector {
         }
 
         val rawSocket = Socket(Proxy.NO_PROXY)
+        var activeSocket: Socket = rawSocket
         try {
             rawSocket.tcpNoDelay = true
             rawSocket.keepAlive = true
             socketProtector(rawSocket)
+            onSocketCreated?.invoke(rawSocket)
 
             onLog(
                 if (hideServer) "Conectando TCP al servidor protegido..." else "Conectando TCP a $connectHost:$connectPort...",
@@ -103,8 +111,6 @@ object PayloadInjector {
                 if (hideServer) "Socket TCP conectado (servidor protegido)" else "Socket TCP conectado ($connectHost:$connectPort)",
                 LogLevel.INFO
             )
-
-            var activeSocket: Socket = rawSocket
 
             if (effectiveConfig.useTls) {
                 val sni = effectiveConfig.sniHost.ifBlank { effectiveConfig.sshHost }.trim()
@@ -119,6 +125,8 @@ object PayloadInjector {
                     connectPort,
                     true
                 ) as SSLSocket
+                activeSocket = sslSocket
+                onSocketCreated?.invoke(sslSocket)
 
                 if (sni.isNotBlank() && !isIpLiteral(sni)) {
                     val params = sslSocket.sslParameters
@@ -128,7 +136,6 @@ object PayloadInjector {
                 sslSocket.soTimeout = CONNECT_TIMEOUT_MS
                 sslSocket.startHandshake()
                 onLog("TLS activo (${sslSocket.session.protocol})", LogLevel.SUCCESS)
-                activeSocket = sslSocket
             }
 
             val rawPayload = effectiveConfig.payload.trim()
@@ -157,10 +164,16 @@ object PayloadInjector {
             return wrapped
         } catch (t: Throwable) {
             try {
-                rawSocket.close()
-            } catch (_: Exception) {
+                activeSocket.close()
+            } catch (_: Throwable) {
             }
-            if (t is SshAuthException) throw t
+            if (activeSocket !== rawSocket) {
+                try {
+                    rawSocket.close()
+                } catch (_: Throwable) {
+                }
+            }
+            if (t is SshAuthException || t is ProxyRejectedException) throw t
             throw if (t is IOException) t else IOException(t.message ?: "Error al inyectar payload", t)
         }
     }
@@ -257,7 +270,11 @@ object PayloadInjector {
             }
             if (delayMs > 0) {
                 onLog("Split #$chunkIndex aplicado (${delayMs}ms)", LogLevel.INFO)
-                Thread.sleep(delayMs)
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                    throw IOException("Conexión cancelada durante envío de payload")
+                }
             }
             lastEnd = matcher.end()
         }
@@ -398,12 +415,12 @@ object PayloadInjector {
 
             if (statusCode == 530 && !hidePayload) {
                 val hostHint = if (sentHostHeader.isNotBlank()) " (Host enviado: '$sentHostHeader')" else ""
-                throw IOException("El servidor rechazó el payload con '$statusLine'$hostHint")
+                throw ProxyRejectedException(statusCode, "El servidor rechazó el payload con '$statusLine'$hostHint")
             }
-            throw IOException("El servidor/proxy rechazó el payload: $statusLine")
+            throw ProxyRejectedException(statusCode, "El servidor/proxy rechazó el payload: $statusLine")
         }
 
-        throw IOException("Demasiadas respuestas HTTP sin establecer el túnel (101/200)")
+        throw ProxyRejectedException(0, "Demasiadas respuestas HTTP sin establecer el túnel (101/200)")
     }
 
     private fun verifyServerDateAgainstExpiry(dateHeader: String?, expiryDateMillis: Long) {
@@ -590,6 +607,7 @@ object PayloadInjector {
         return ipv4.matches(host) || host.contains(":")
     }
 
+    // Necesario únicamente para envoltorios TLS de hosts SNI/CDN cuyo certificado difiere del bug host
     @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
     private fun createTrustAllSslSocketFactory(): SSLSocketFactory {
         val trustAll = arrayOf<TrustManager>(
@@ -622,6 +640,7 @@ object PayloadInjector {
         override fun close() = delegate.close()
         override fun isClosed(): Boolean = delegate.isClosed
         override fun isConnected(): Boolean = delegate.isConnected
+        override fun isBound(): Boolean = delegate.isBound
         override fun getSoTimeout(): Int = delegate.soTimeout
         override fun setSoTimeout(timeout: Int) {
             delegate.soTimeout = timeout
@@ -637,12 +656,32 @@ object PayloadInjector {
         }
 
         override fun getKeepAlive(): Boolean = delegate.keepAlive
-        override fun getInetAddress(): InetAddress = delegate.inetAddress
+        override fun setReceiveBufferSize(size: Int) {
+            delegate.receiveBufferSize = size
+        }
+
+        override fun getReceiveBufferSize(): Int = delegate.receiveBufferSize
+        override fun setSendBufferSize(size: Int) {
+            delegate.sendBufferSize = size
+        }
+
+        override fun getSendBufferSize(): Int = delegate.sendBufferSize
+        override fun setTrafficClass(tc: Int) {
+            delegate.trafficClass = tc
+        }
+
+        override fun getTrafficClass(): Int = delegate.trafficClass
+        override fun setSoLinger(on: Boolean, linger: Int) {
+            delegate.setSoLinger(on, linger)
+        }
+
+        override fun getSoLinger(): Int = delegate.soLinger
+        override fun getInetAddress(): InetAddress? = delegate.inetAddress
         override fun getPort(): Int = delegate.port
-        override fun getRemoteSocketAddress(): SocketAddress = delegate.remoteSocketAddress
+        override fun getRemoteSocketAddress(): SocketAddress? = delegate.remoteSocketAddress
         override fun getLocalAddress(): InetAddress = delegate.localAddress
         override fun getLocalPort(): Int = delegate.localPort
-        override fun getLocalSocketAddress(): SocketAddress = delegate.localSocketAddress
+        override fun getLocalSocketAddress(): SocketAddress? = delegate.localSocketAddress
         override fun shutdownInput() = delegate.shutdownInput()
         override fun shutdownOutput() = delegate.shutdownOutput()
         override fun isInputShutdown(): Boolean = delegate.isInputShutdown
