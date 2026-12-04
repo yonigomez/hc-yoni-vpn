@@ -318,7 +318,6 @@ class HcYoniVpnService : VpnService() {
                     val newFp = buildConfigFingerprint(resolved)
                     synchronized(engineControlLock) {
                         if (newFp != runningConfigFingerprint && shouldRun) {
-                            // Si el servidor del Panel fue actualizado por el admin, renovar TOFU
                             ConfigStore.clearKnownSshHosts(this@HcYoniVpnService)
                             restartEngineLocked(resolved)
                         }
@@ -600,117 +599,63 @@ class HcYoniVpnService : VpnService() {
             )
         }
 
+        val connectedAt = System.currentTimeMillis()
         val label = visibleServerLabel(config)
+        val gamingActive = config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()
         VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
-        VpnStateBus.updateState(VpnState.CONNECTING, "Verificando tráfico real • $label")
-        updateNotification("Verificando tráfico • $label")
 
-        var probeOk = socks.probeTunnelConnectivity()
-        if (!probeOk && shouldRun && sessionSeq.get() == mySeq) {
-            VpnStateBus.updateState(
-                VpnState.CONNECTED_NO_TRAFFIC,
-                "Conectado sin tráfico • Verificando salida..."
-            )
-            updateNotification("Conectado sin tráfico • $label")
-            VpnStateBus.log(
-                "Red",
-                "Sin respuesta inicial de datos por el túnel; re-verificando...",
-                LogLevel.WARN
-            )
-            delay(2_000)
-            if (shouldRun && sessionSeq.get() == mySeq) {
-                probeOk = socks.probeTunnelConnectivity()
-            }
-        }
-
+        // Verifica conectividad real sin bloquear ni matar tráfico de apps en marcha
+        val probeOk = socks.probeTunnelConnectivity()
         if (!shouldRun || sessionSeq.get() != mySeq) {
             teardownPipeline()
             return 0L
         }
 
-        if (!probeOk) {
-            VpnStateBus.log(
-                "Servidor",
-                "El túnel SSH conectó pero no pasa tráfico (revisa reenvío TCP en la VPS o DNS Privado)",
-                LogLevel.ERROR
+        var markedNoTraffic = !probeOk
+        if (probeOk) {
+            VpnStateBus.updateState(
+                VpnState.CONNECTED,
+                if (gamingActive) "Conectado (Gaming Exclusivo) • $label" else "Conectado • $label"
             )
-            teardownPipeline()
-            if (!config.autoReconnect) {
-                throw IllegalStateException("Conectado sin tráfico de internet")
-            }
-            return 0L
+            VpnStateBus.log(
+                "VPN",
+                if (gamingActive) {
+                    "Túnel verificado en MODO GAMING (${config.gamingAllowedApps.size} app(s) exclusivas)"
+                } else {
+                    "Túnel TUN activo — Navegación y Juegos a máxima velocidad"
+                },
+                LogLevel.SUCCESS
+            )
+            updateNotification("Conectado (0h 00m) • $label")
+        } else {
+            VpnStateBus.updateState(
+                VpnState.CONNECTED_NO_TRAFFIC,
+                "Conectado sin tráfico • Esperando respuesta..."
+            )
+            VpnStateBus.log(
+                "Red",
+                "Túnel SSH activo; aguardando tráfico de salida/entrada...",
+                LogLevel.WARN
+            )
+            updateNotification("Conectado sin tráfico • $label")
         }
-
-        val connectedAt = System.currentTimeMillis()
-        val gamingActive = config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()
-        VpnStateBus.updateState(
-            VpnState.CONNECTED,
-            if (gamingActive) "Conectado (Gaming Exclusivo) • $label" else "Conectado • $label"
-        )
-        VpnStateBus.log(
-            "VPN",
-            if (gamingActive) {
-                "Túnel verificado en MODO GAMING (${config.gamingAllowedApps.size} app(s) exclusivas)"
-            } else {
-                "Túnel verificado y activo — Tráfico real confirmado"
-            },
-            LogLevel.SUCCESS
-        )
-        updateNotification("Conectado (0h 00m) • $label")
 
         startStatsLoop(socks, connectedAt)
 
         var prevRx = socks.rxBytes.get()
-        var prevTxAtLastRx = socks.txBytes.get()
-        var lastRxProgressMs = System.currentTimeMillis()
-        var markedNoTraffic = false
-
         while (shouldRun && sessionSeq.get() == mySeq && sshManager.isConnected() && TProxyService.TProxyIsRunning()) {
             delay(1_000)
-            val now = System.currentTimeMillis()
-            val tx = socks.txBytes.get()
             val rx = socks.rxBytes.get()
-
             if (rx > prevRx) {
                 prevRx = rx
-                prevTxAtLastRx = tx
-                lastRxProgressMs = now
                 if (markedNoTraffic) {
                     markedNoTraffic = false
                     VpnStateBus.updateState(
                         VpnState.CONNECTED,
                         if (gamingActive) "Conectado (Gaming Exclusivo) • $label" else "Conectado • $label"
                     )
+                    VpnStateBus.log("VPN", "Tráfico real confirmado en el túnel", LogLevel.SUCCESS)
                     updateNotification("Conectado • $label")
-                }
-            } else if (tx > prevTxAtLastRx + 512L && (now - lastRxProgressMs) >= 12_000L) {
-                markedNoTraffic = true
-                VpnStateBus.updateState(
-                    VpnState.CONNECTED_NO_TRAFFIC,
-                    "Conectado sin tráfico • Verificando túnel..."
-                )
-                updateNotification("Sin tráfico • Verificando...")
-
-                val sshOk = sshManager.sendKeepAliveProbe()
-                val netOk = if (sshOk) socks.probeTunnelConnectivity() else false
-                if (!shouldRun || sessionSeq.get() != mySeq) break
-
-                if (sshOk && netOk) {
-                    prevRx = socks.rxBytes.get()
-                    prevTxAtLastRx = socks.txBytes.get()
-                    lastRxProgressMs = System.currentTimeMillis()
-                    markedNoTraffic = false
-                    VpnStateBus.updateState(
-                        VpnState.CONNECTED,
-                        if (gamingActive) "Conectado (Gaming Exclusivo) • $label" else "Conectado • $label"
-                    )
-                } else {
-                    VpnStateBus.log(
-                        "Red",
-                        "Túnel congelado sin tráfico de respuesta; recuperando sesión...",
-                        LogLevel.WARN
-                    )
-                    break
                 }
             }
         }
@@ -820,24 +765,26 @@ class HcYoniVpnService : VpnService() {
             ?: throw IllegalStateException("Android denegó la creación de la interfaz TUN")
     }
 
-    private fun isConstrainedRamDevice(): Boolean {
+    private fun isAndroidGoLowRamDevice(): Boolean {
         return try {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
             if (am.isLowRamDevice) return true
             val info = ActivityManager.MemoryInfo()
             am.getMemoryInfo(info)
-            info.totalMem in 1L..4_600_000_000L
+            info.totalMem in 1L..2_400_000_000L
         } catch (_: Throwable) {
             false
         }
     }
 
     private fun writeHevConfigFile(socksPort: Int, config: VpnConfig, logPath: String): File {
-        val lowRam = isConstrainedRamDevice()
-        val tcpBuf = if (lowRam) 65536 else 131072
-        val udpRecvBuf = if (lowRam) 524288 else 1048576
-        val udpCopyNums = if (lowRam) 64 else 128
-        val maxSessions = if (lowRam) 512 else 1024
+        // Todos los teléfonos normales (3 GB, 4 GB como ZTE Blade A56 Pro, 6-12+ GB) usan búferes turbo completos;
+        // solo equipos Android Go <= 2.4 GB usan modo compacto.
+        val goLowRam = isAndroidGoLowRamDevice()
+        val tcpBuf = if (goLowRam) 65536 else 131072
+        val udpRecvBuf = if (goLowRam) 524288 else 1048576
+        val udpCopyNums = if (goLowRam) 64 else 128
+        val maxSessions = if (goLowRam) 512 else 1024
 
         val sb = StringBuilder()
         sb.append("tunnel:\n")
