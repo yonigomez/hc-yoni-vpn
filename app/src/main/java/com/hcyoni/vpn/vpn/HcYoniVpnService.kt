@@ -115,12 +115,6 @@ class HcYoniVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        if (intent == null && !ConfigStore.wasLastConnected(this)) {
-            VpnWatchdogReceiver.cancelWatchdog(this)
-            stopForegroundAndSelf()
-            return START_NOT_STICKY
-        }
-
         if (intent?.action == ACTION_REFRESH_WIFI_SHARE) {
             if (!shouldRun) {
                 stopForegroundAndSelf()
@@ -162,7 +156,6 @@ class HcYoniVpnService : VpnService() {
             )
             shouldRun = true
             ConfigStore.setLastConnected(this, true)
-            VpnWatchdogReceiver.scheduleWatchdog(this)
             acquireLocks()
             engineJob?.cancel()
             statsJob?.cancel()
@@ -194,7 +187,6 @@ class HcYoniVpnService : VpnService() {
             shouldRun = true
             runningConfigFingerprint = newFingerprint
             ConfigStore.setLastConnected(this, true)
-            VpnWatchdogReceiver.scheduleWatchdog(this)
             acquireLocks()
             VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
             startEngine(config)
@@ -205,7 +197,6 @@ class HcYoniVpnService : VpnService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (shouldRun) {
-            VpnWatchdogReceiver.scheduleWatchdog(this)
             VpnStateBus.log("VPN", "App minimizada; túnel activo a máxima velocidad", LogLevel.INFO)
         }
     }
@@ -302,9 +293,9 @@ class HcYoniVpnService : VpnService() {
         var cur: Throwable? = t
         while (cur != null) {
             when (cur) {
-                is UnknownHostException -> return "Error de conexión (sin respuesta de red)"
-                is SocketTimeoutException -> return "Error de conexión (tiempo de espera agotado)"
-                is ConnectException -> return "Error de conexión (servidor no accesible)"
+                is UnknownHostException -> return "Error de conexión"
+                is SocketTimeoutException -> return "Error de conexión (tiempo de espera)"
+                is ConnectException -> return "Error de conexión"
                 is SSLException -> return "Error de conexión SSL/TLS"
             }
             cur = cur.cause
@@ -312,16 +303,8 @@ class HcYoniVpnService : VpnService() {
 
         val raw = t.message?.lowercase().orEmpty()
         return when {
-            raw.contains("unknownhost") || raw.contains("resolve") || raw.contains("no address") ->
-                "Error de conexión (sin respuesta de red)"
-            raw.contains("timeout") || raw.contains("timed out") ->
-                "Error de conexión (tiempo de espera agotado)"
-            raw.contains("refused") || raw.contains("unreachable") || raw.contains("connect") ->
-                "Error de conexión (servidor no accesible)"
-            raw.contains("ssl") || raw.contains("tls") || raw.contains("handshake") ->
-                "Error de conexión SSL/TLS"
-            raw.contains("rechazó") || raw.contains("payload") ->
-                "Error de conexión con el servidor"
+            raw.contains("timeout") || raw.contains("timed out") -> "Error de conexión (tiempo de espera)"
+            raw.contains("ssl") || raw.contains("tls") -> "Error de conexión SSL/TLS"
             else -> "Error de conexión"
         }
     }
@@ -353,6 +336,7 @@ class HcYoniVpnService : VpnService() {
         engineJob?.cancel()
         engineJob = serviceScope.launch {
             var attempt = 0
+            var quickDrops = 0
 
             while (isActive && shouldRun) {
                 val cfg = ConfigStore.loadConfig(this@HcYoniVpnService).takeIf { it.sshHost.isNotBlank() }
@@ -379,8 +363,14 @@ class HcYoniVpnService : VpnService() {
                 updateNotification(statusText)
 
                 try {
-                    runSingleSession(cfg)
+                    val sessionDurationMs = runSingleSession(cfg)
                     if (!shouldRun) break
+
+                    if (sessionDurationMs >= 10_000L) {
+                        quickDrops = 0
+                    } else {
+                        quickDrops++
+                    }
 
                     if (sshManager.lastHintIndicatesExpired()) {
                         val expiredMsg = "Tu cuenta está vencida en el servidor. ¡Es hora de renovar!"
@@ -389,9 +379,16 @@ class HcYoniVpnService : VpnService() {
                         break
                     }
 
+                    if (quickDrops >= 2) {
+                        val dropMsg = "El servidor cerró la conexión al instante: tu cuenta puede estar vencida (¡es hora de renovar!) o superó el límite de conexiones."
+                        VpnStateBus.log("Cuenta", "⚠️ $dropMsg", LogLevel.ERROR)
+                        stopWithError("Cuenta vencida o límite superado • ¡Renueva tu acceso!")
+                        break
+                    }
+
                     if (!cfg.autoReconnect) break
-                    VpnStateBus.log("VPN", "Conexión interrumpida; reintentando en 2.5s...", LogLevel.WARN)
-                    delay(2_500)
+                    VpnStateBus.log("VPN", "Conexión interrumpida; reintentando en 3s...", LogLevel.WARN)
+                    delay(3_000)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (authEx: SshAuthException) {
@@ -698,7 +695,6 @@ class HcYoniVpnService : VpnService() {
         shouldRun = false
         runningConfigFingerprint = ""
         ConfigStore.setLastConnected(this, false)
-        VpnWatchdogReceiver.cancelWatchdog(this)
         backgroundPanelSyncJob?.cancel()
         engineJob?.cancel()
         statsJob?.cancel()
@@ -714,7 +710,6 @@ class HcYoniVpnService : VpnService() {
         runningConfigFingerprint = ""
         if (userInitiated) {
             ConfigStore.setLastConnected(this, false)
-            VpnWatchdogReceiver.cancelWatchdog(this)
         }
         backgroundPanelSyncJob?.cancel()
         engineJob?.cancel()
