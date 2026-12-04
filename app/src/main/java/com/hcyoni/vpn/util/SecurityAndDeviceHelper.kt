@@ -6,12 +6,17 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.hcyoni.vpn.model.VpnConfig
 import java.io.File
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -20,6 +25,12 @@ object SecurityAndDeviceHelper {
     private const val APP_MASTER_SECRET = "HC_YONI_JONATHAN_GASTON_GOMEZ_3873063499_AES256_V2"
     private const val PREFIX_NO_PASS = "HCYONI2:N:"
     private const val PREFIX_WITH_PASS = "HCYONI2:P:"
+
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val LOCAL_KEY_ALIAS = "hc_yoni_local_config_aes_v1"
+    private const val PREFIX_LOCAL_KS = "HCYONI_LOCAL_KS1:"
+    private const val PREFIX_LOCAL_DEV = "HCYONI_LOCAL_DEV1:"
+    private val keystoreLock = Any()
 
     @SuppressLint("HardwareIds")
     fun getDeviceHwid(context: Context): String {
@@ -68,7 +79,6 @@ object SecurityAndDeviceHelper {
             return activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
                 !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         }
-        // Si la VPN está activa, inspeccionamos las redes físicas subyacentes
         var hasCell = false
         var hasWifi = false
         for (net in cm.allNetworks) {
@@ -79,6 +89,96 @@ object SecurityAndDeviceHelper {
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) hasWifi = true
         }
         return hasCell && !hasWifi
+    }
+
+    fun encryptLocalStorage(context: Context, plainText: String): String {
+        val plainBytes = plainText.toByteArray(Charsets.UTF_8)
+        return try {
+            val key = getOrCreateKeystoreAesKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(plainBytes)
+            val combined = ByteArray(1 + iv.size + encrypted.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
+            PREFIX_LOCAL_KS + Base64.encodeToString(combined, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val key = deriveDeviceLocalAesKey(context)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+            val encrypted = cipher.doFinal(plainBytes)
+            val combined = ByteArray(iv.size + encrypted.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+            PREFIX_LOCAL_DEV + Base64.encodeToString(combined, Base64.NO_WRAP)
+        }
+    }
+
+    fun decryptLocalStorage(context: Context, storedText: String): String {
+        val trimmed = storedText.trim()
+        return when {
+            trimmed.startsWith(PREFIX_LOCAL_KS) -> {
+                val combined = Base64.decode(trimmed.removePrefix(PREFIX_LOCAL_KS), Base64.NO_WRAP)
+                if (combined.size <= 13) throw IllegalArgumentException("Datos locales inválidos")
+                val ivLen = combined[0].toInt() and 0xFF
+                if (ivLen <= 0 || combined.size <= 1 + ivLen) {
+                    throw IllegalArgumentException("IV local inválido")
+                }
+                val iv = combined.copyOfRange(1, 1 + ivLen)
+                val ciphertext = combined.copyOfRange(1 + ivLen, combined.size)
+                val key = getOrCreateKeystoreAesKey()
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+            }
+            trimmed.startsWith(PREFIX_LOCAL_DEV) -> {
+                val combined = Base64.decode(trimmed.removePrefix(PREFIX_LOCAL_DEV), Base64.NO_WRAP)
+                if (combined.size <= 12) throw IllegalArgumentException("Datos locales inválidos")
+                val iv = combined.copyOfRange(0, 12)
+                val ciphertext = combined.copyOfRange(12, combined.size)
+                val key = deriveDeviceLocalAesKey(context)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+            }
+            trimmed.startsWith("{") -> trimmed
+            else -> throw IllegalArgumentException("Formato de configuración local inválido")
+        }
+    }
+
+    private fun getOrCreateKeystoreAesKey(): SecretKey {
+        synchronized(keystoreLock) {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = ks.getKey(LOCAL_KEY_ALIAS, null) as? SecretKey
+            if (existing != null) return existing
+
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                LOCAL_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            gen.init(spec)
+            return gen.generateKey()
+        }
+    }
+
+    @SuppressLint("HardwareIds")
+    private fun deriveDeviceLocalAesKey(context: Context): SecretKeySpec {
+        val androidId = try {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "local"
+        } catch (_: Exception) {
+            "local"
+        }
+        val material = "$APP_MASTER_SECRET|$androidId|${context.packageName}|local_store"
+        val hash = MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(hash, "AES")
     }
 
     fun encryptYoniConfig(config: VpnConfig, filePassword: String = ""): String {
@@ -123,7 +223,6 @@ object SecurityAndDeviceHelper {
                 VpnConfig.fromJson(json)
             }
             trimmed.startsWith("{") -> {
-                // Compatibilidad con configuraciones .yoni antiguas sin cifrar
                 VpnConfig.fromJson(trimmed)
             }
             else -> {
