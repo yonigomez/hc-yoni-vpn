@@ -5,7 +5,6 @@ import com.hcyoni.vpn.model.PanelServerItem
 import com.hcyoni.vpn.model.PanelSyncResponse
 import com.hcyoni.vpn.model.PanelTheme
 import com.hcyoni.vpn.model.VpnConfig
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -13,12 +12,6 @@ import java.net.URL
 
 object PanelRepository {
 
-    // =========================================================================
-    // CONFIGURACIÓN PRIVADA DEL PANEL Y TEMA INICIAL (Editable desde GitHub)
-    // Cuando habilites HTTPS/TLS en tu servidor Panel, cambia PANEL_USE_HTTPS = true
-    // y actualiza PANEL_PORT = 443 (o el puerto SSL configurado) y quita la excepción
-    // cleartext en network_security_config.xml.
-    // =========================================================================
     private const val PANEL_USE_HTTPS = false
     private const val PANEL_HOST = "142.249.120.240"
     private const val PANEL_PORT = 8090
@@ -29,8 +22,6 @@ object PanelRepository {
     private const val CACHE_FILE = "panel_sync_cache.json"
     private const val PREFS_META = "hc_yoni_prefs"
     private const val KEY_LAST_PANEL_DEFAULT_THEME = "last_panel_default_theme_id"
-    private const val MAX_SYNC_JSON_BYTES = 2 * 1024 * 1024
-    private const val MAX_APK_DOWNLOAD_BYTES = 120L * 1024L * 1024L
     private val cacheLock = Any()
 
     @Volatile
@@ -158,7 +149,6 @@ object PanelRepository {
         return try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                instanceFollowRedirects = false
                 connectTimeout = 2_500
                 readTimeout = 3_200
                 useCaches = false
@@ -168,7 +158,7 @@ object PanelRepository {
                 setRequestProperty("User-Agent", "HC-YONI-Android")
             }
             if (conn.responseCode in 200..299) {
-                val body = readLimitedUtf8(conn.inputStream, MAX_SYNC_JSON_BYTES) ?: return null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val prevRaw = lastRawJson ?: readRawCacheFromDisk(context)
                 if (prevRaw != null && body == prevRaw) {
                     val existing = lastParsedResponse ?: PanelSyncResponse.fromJson(body).also {
@@ -194,22 +184,6 @@ object PanelRepository {
             } catch (_: Exception) {
             }
         }
-    }
-
-    private fun readLimitedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
-        val out = ByteArrayOutputStream(4096)
-        val buf = ByteArray(8192)
-        input.use { stream ->
-            while (true) {
-                val n = stream.read(buf)
-                if (n <= 0) break
-                if (out.size() + n > maxBytes) {
-                    return null
-                }
-                out.write(buf, 0, n)
-            }
-        }
-        return out.toString(Charsets.UTF_8.name())
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -284,21 +258,13 @@ object PanelRepository {
         downloadUrl: String,
         onProgress: (Int) -> Unit
     ): File {
-        val parsedUrl = URL(downloadUrl.trim())
-        val isHttps = parsedUrl.protocol.equals("https", ignoreCase = true)
-        val isPanelHttp = parsedUrl.protocol.equals("http", ignoreCase = true) &&
-            parsedUrl.host.equals(PANEL_HOST, ignoreCase = true)
-        if (!isHttps && !isPanelHttp) {
-            throw SecurityException("Actualización bloqueada: la URL debe usar HTTPS")
-        }
-
         val dir = File(context.applicationContext.filesDir, "updates").apply { mkdirs() }
         val outFile = File(dir, "hc-yoni-update.apk")
         var conn: HttpURLConnection? = null
         try {
-            conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
+            conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                instanceFollowRedirects = isHttps
+                instanceFollowRedirects = true
                 connectTimeout = 10_000
                 readTimeout = 20_000
             }
@@ -306,9 +272,6 @@ object PanelRepository {
                 throw IllegalStateException("Error de descarga (${conn.responseCode})")
             }
             val total = conn.contentLengthLong.coerceAtLeast(1L)
-            if (total > MAX_APK_DOWNLOAD_BYTES) {
-                throw SecurityException("Tamaño de archivo de actualización inválido")
-            }
             var downloaded = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(outFile).use { output ->
@@ -316,29 +279,13 @@ object PanelRepository {
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
-                        downloaded += n
-                        if (downloaded > MAX_APK_DOWNLOAD_BYTES) {
-                            throw SecurityException("Tamaño de actualización excedido")
-                        }
                         output.write(buf, 0, n)
+                        downloaded += n
                         val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
                         onProgress(pct)
                     }
                     output.flush()
                 }
-            }
-
-            // Verificar cabecera mágica ZIP/APK (PK\x03\x04)
-            val header = ByteArray(4)
-            val validApk = outFile.length() >= 1024L &&
-                outFile.inputStream().use { it.read(header) == 4 } &&
-                header[0] == 0x50.toByte() &&
-                header[1] == 0x4B.toByte() &&
-                header[2] == 0x03.toByte() &&
-                header[3] == 0x04.toByte()
-            if (!validApk) {
-                outFile.delete()
-                throw IllegalStateException("El archivo descargado no es un APK válido")
             }
             return outFile
         } finally {
