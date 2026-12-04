@@ -7,8 +7,22 @@ enum class VpnState {
     DISCONNECTED,
     CONNECTING,
     CONNECTED,
+    CONNECTED_NO_TRAFFIC,
     RECONNECTING,
-    ERROR
+    AUTH_ERROR,
+    SERVER_ERROR,
+    ERROR;
+
+    fun isActiveTunnel(): Boolean {
+        return this == CONNECTING ||
+            this == CONNECTED ||
+            this == CONNECTED_NO_TRAFFIC ||
+            this == RECONNECTING
+    }
+
+    fun isErrorState(): Boolean {
+        return this == ERROR || this == AUTH_ERROR || this == SERVER_ERROR
+    }
 }
 
 enum class LogLevel {
