@@ -33,6 +33,7 @@ import com.hcyoni.vpn.model.VpnState
 import com.hcyoni.vpn.ssh.LocalSocks5Server
 import com.hcyoni.vpn.ssh.ProxyRejectedException
 import com.hcyoni.vpn.ssh.SshAuthException
+import com.hcyoni.vpn.ssh.SshHostKeyException
 import com.hcyoni.vpn.ssh.SshTunnelManager
 import com.hcyoni.vpn.ssh.WifiShareProxyServer
 import com.hcyoni.vpn.util.PanelNotificationHelper
@@ -317,6 +318,8 @@ class HcYoniVpnService : VpnService() {
                     val newFp = buildConfigFingerprint(resolved)
                     synchronized(engineControlLock) {
                         if (newFp != runningConfigFingerprint && shouldRun) {
+                            // Si el servidor del Panel fue actualizado por el admin, renovar TOFU
+                            ConfigStore.clearKnownSshHosts(this@HcYoniVpnService)
                             restartEngineLocked(resolved)
                         }
                     }
@@ -465,6 +468,11 @@ class HcYoniVpnService : VpnService() {
                     val msg = authEx.message ?: "Error de usuario o contraseña"
                     stopWithError(VpnState.AUTH_ERROR, msg)
                     break
+                } catch (hostEx: SshHostKeyException) {
+                    teardownPipeline()
+                    if (sessionSeq.get() != mySeq) break
+                    stopWithError(VpnState.SERVER_ERROR, hostEx.message ?: "Clave SSH del servidor modificada")
+                    break
                 } catch (proxyEx: ProxyRejectedException) {
                     teardownPipeline()
                     if (sessionSeq.get() != mySeq) break
@@ -533,7 +541,8 @@ class HcYoniVpnService : VpnService() {
         }
 
         val myHwid = SecurityAndDeviceHelper.getDeviceHwid(this)
-        sshManager.connect(config, myHwid, protector)
+        val knownHosts = ConfigStore.getKnownSshHostsFile(this)
+        sshManager.connect(config, myHwid, knownHosts, protector)
         if (!shouldRun || sessionSeq.get() != mySeq) {
             teardownPipeline()
             return 0L
@@ -596,7 +605,6 @@ class HcYoniVpnService : VpnService() {
         VpnStateBus.updateState(VpnState.CONNECTING, "Verificando tráfico real • $label")
         updateNotification("Verificando tráfico • $label")
 
-        // Sonda real antes de mostrar "CONECTADO": evita falsa conexión exitosa sin internet
         var probeOk = socks.probeTunnelConnectivity()
         if (!probeOk && shouldRun && sessionSeq.get() == mySeq) {
             VpnStateBus.updateState(
@@ -676,7 +684,6 @@ class HcYoniVpnService : VpnService() {
                     updateNotification("Conectado • $label")
                 }
             } else if (tx > prevTxAtLastRx + 512L && (now - lastRxProgressMs) >= 12_000L) {
-                // Hay envío real desde las apps pero 0 bytes de vuelta durante 12s -> comprobar túnel
                 markedNoTraffic = true
                 VpnStateBus.updateState(
                     VpnState.CONNECTED_NO_TRAFFIC,
