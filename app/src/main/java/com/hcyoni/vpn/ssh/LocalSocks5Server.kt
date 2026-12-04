@@ -76,7 +76,7 @@ class LocalSocks5Server(
             return !tlsSocket.isClosed &&
                 channel.isConnected &&
                 !channel.isClosed &&
-                (nowMs - lastUsedMs) < 10_000L
+                (nowMs - lastUsedMs) < 15_000L
         }
 
         fun closeQuietly() {
@@ -93,12 +93,10 @@ class LocalSocks5Server(
 
     private val threadCounter = AtomicInteger(0)
     private val dohThreadCounter = AtomicInteger(0)
-    private val activeTcpCount = AtomicInteger(0)
-    private val activeUdpCount = AtomicInteger(0)
 
     private val executor = ThreadPoolExecutor(
         16,
-        380,
+        512,
         45L,
         TimeUnit.SECONDS,
         SynchronousQueue(),
@@ -110,10 +108,10 @@ class LocalSocks5Server(
     )
     private val dohTimeoutExecutor = ThreadPoolExecutor(
         6,
-        16,
+        24,
         30L,
         TimeUnit.SECONDS,
-        LinkedBlockingQueue(128),
+        LinkedBlockingQueue(256),
         ThreadFactory { runnable ->
             Thread(runnable, "HCYoni-DoH-${dohThreadCounter.incrementAndGet()}").apply {
                 isDaemon = true
@@ -158,7 +156,7 @@ class LocalSocks5Server(
         private set
 
     fun start(): Int {
-        val server = ServerSocket(0, 256, InetAddress.getByName("127.0.0.1"))
+        val server = ServerSocket(0, 512, InetAddress.getByName("127.0.0.1"))
         serverSocket = server
         listeningPort = server.localPort
 
@@ -192,7 +190,6 @@ class LocalSocks5Server(
             }
         }
 
-        // Pre-calentar 1 túnel DNS DoH al iniciar
         scope.launch {
             openDohWithHardTimeout("1.1.1.1", "cloudflare-dns.com")?.let { conn ->
                 if (dohPool.size < 2) dohPool.offerFirst(conn) else conn.closeQuietly()
@@ -201,7 +198,6 @@ class LocalSocks5Server(
         return listeningPort
     }
 
-    // Sonda real de conectividad extremo a extremo por dentro del túnel SSH
     fun probeTunnelConnectivity(): Boolean {
         val session = sessionProvider() ?: return false
         if (!session.isConnected) return false
@@ -350,15 +346,6 @@ class LocalSocks5Server(
             return
         }
 
-        if (activeTcpCount.incrementAndGet() > MAX_ACTIVE_TCP) {
-            activeTcpCount.decrementAndGet()
-            try {
-                sendSocksReply(clientOut, 0x01)
-            } catch (_: Throwable) {
-            }
-            return
-        }
-
         var channel: ChannelDirectTCPIP? = null
         try {
             channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
@@ -384,7 +371,7 @@ class LocalSocks5Server(
 
             coroutineScope {
                 val up = launch {
-                    copyStreamFast(clientIn, sshOut, 24_576) { bytes ->
+                    copyStreamFast(clientIn, sshOut, 32_768) { bytes ->
                         lastActivityMs.set(System.currentTimeMillis())
                         txBytes.addAndGet(bytes)
                     }
@@ -408,7 +395,6 @@ class LocalSocks5Server(
                     } catch (_: Exception) {
                     }
                 }
-                // Sin polling periódico mientras ambos sentidos están vivos; solo vigila tras cierre de subida
                 val halfCloseReaper = launch {
                     up.join()
                     while (isActive && !downDone.get()) {
@@ -437,7 +423,6 @@ class LocalSocks5Server(
             } catch (_: Throwable) {
             }
         } finally {
-            activeTcpCount.decrementAndGet()
             if (channel != null) {
                 activeChannels.remove(channel)
                 try {
@@ -453,24 +438,13 @@ class LocalSocks5Server(
         controlIn: InputStream,
         controlOut: OutputStream
     ) {
-        val currentUdp = activeUdpCount.incrementAndGet()
-        if (currentUdp > MAX_ACTIVE_UDP_HARD) {
-            activeUdpCount.decrementAndGet()
-            try {
-                sendSocksReply(controlOut, 0x01)
-            } catch (_: Throwable) {
-            }
-            return
-        }
-
         val udpSocket = try {
             DatagramSocket(0, InetAddress.getByName("127.0.0.1")).apply {
-                receiveBufferSize = 65_536
-                sendBufferSize = 65_536
+                receiveBufferSize = 131_072
+                sendBufferSize = 131_072
                 trafficClass = 0x10
             }
         } catch (t: Throwable) {
-            activeUdpCount.decrementAndGet()
             logRateLimited("Error creando socket UDP: ${t.message ?: "límite del sistema"}")
             try {
                 sendSocksReply(controlOut, 0x01)
@@ -481,8 +455,7 @@ class LocalSocks5Server(
 
         activeSockets.add(udpSocket)
         val udpPort = udpSocket.localPort
-        // 0 = nuevo, 1 = DNS (prioridad garantizada), 2 = bloqueado QUIC/LAN, 3 = juego/llamada/cámara
-        val sessionKind = AtomicInteger(0)
+        var dnsOnlySession = false
 
         try {
             controlOut.write(
@@ -508,36 +481,15 @@ class LocalSocks5Server(
                             udpSocket.receive(packet)
                             val data = packet.data.copyOf(packet.length)
                             val senderAddr = packet.socketAddress
-                            processUdpPacketDispatch(
-                                parentScope = this,
-                                udpSocket = udpSocket,
-                                clientAddr = senderAddr,
-                                data = data,
-                                onMarkDnsSession = {
-                                    if (sessionKind.compareAndSet(0, 1)) {
-                                        try {
-                                            controlSocket.soTimeout = 2_000
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                },
-                                onMarkBlockedSession = {
-                                    if (sessionKind.compareAndSet(0, 2)) {
-                                        try {
-                                            controlSocket.soTimeout = 250
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                },
-                                onMarkActiveUdpSession = {
-                                    if (sessionKind.getAndSet(3) != 3) {
-                                        try {
-                                            controlSocket.soTimeout = 0
-                                        } catch (_: Exception) {
-                                        }
+                            processUdpPacketDispatch(this, udpSocket, senderAddr, data) {
+                                if (!dnsOnlySession) {
+                                    dnsOnlySession = true
+                                    try {
+                                        controlSocket.soTimeout = 2_000
+                                    } catch (_: Exception) {
                                     }
                                 }
-                            )
+                            }
                         } catch (_: IOException) {
                             break
                         } catch (_: Throwable) {
@@ -561,7 +513,6 @@ class LocalSocks5Server(
             throw ce
         } catch (_: Throwable) {
         } finally {
-            activeUdpCount.decrementAndGet()
             udpgwClient?.unregisterSocket(udpSocket)
             activeSockets.remove(udpSocket)
             try {
@@ -576,9 +527,7 @@ class LocalSocks5Server(
         udpSocket: DatagramSocket,
         clientAddr: SocketAddress,
         data: ByteArray,
-        onMarkDnsSession: () -> Unit,
-        onMarkBlockedSession: () -> Unit,
-        onMarkActiveUdpSession: () -> Unit
+        onMarkDnsSession: () -> Unit
     ) {
         if (data.size < 10) return
         if (data[2].toInt() != 0) return
@@ -621,7 +570,6 @@ class LocalSocks5Server(
         val dstPort = ((data[addrEnd].toInt() and 0xFF) shl 8) or (data[addrEnd + 1].toInt() and 0xFF)
         val payload = data.copyOfRange(headerEnd, data.size)
 
-        // Prioridad absoluta a DNS (puerto 53) aunque haya ráfaga UDP
         if (dstPort == 53) {
             onMarkDnsSession()
             parentScope.launch {
@@ -647,31 +595,13 @@ class LocalSocks5Server(
             return
         }
 
-        if (activeUdpCount.get() > MAX_ACTIVE_NON_DNS_UDP) {
-            onMarkBlockedSession()
-            return
-        }
-
-        if (dstPort in NON_GAME_UDP_BLOCK_PORTS) {
-            onMarkBlockedSession()
-            return
-        }
-        if (!udpgwEnabled || udpgwClient == null) {
-            onMarkBlockedSession()
-            return
-        }
-        if (atyp == 0x04 && !enableIpv6) {
-            onMarkBlockedSession()
-            return
-        }
+        if (dstPort in NON_GAME_UDP_BLOCK_PORTS) return
+        if (!udpgwEnabled || udpgwClient == null) return
+        if (atyp == 0x04 && !enableIpv6) return
 
         val knownInet = directInet
-        if (knownInet != null && isBlockedSpecialAddress(knownInet)) {
-            onMarkBlockedSession()
-            return
-        }
+        if (knownInet != null && isBlockedSpecialAddress(knownInet)) return
 
-        onMarkActiveUdpSession()
         val socksAddrHeader = data.copyOfRange(3, headerEnd)
         if (knownInet != null) {
             udpgwClient.sendUdpPacket(
@@ -735,34 +665,8 @@ class LocalSocks5Server(
         return false
     }
 
-    private fun buildInstantEmptyAaaaReply(query: ByteArray): ByteArray? {
-        if (enableIpv6 || query.size < 17) return null
-        val qdCount = ((query[4].toInt() and 0xFF) shl 8) or (query[5].toInt() and 0xFF)
-        if (qdCount != 1) return null
-        val qEnd = skipDnsName(query, 12)
-        if (qEnd <= 12 || qEnd + 4 > query.size) return null
-        val qType = ((query[qEnd].toInt() and 0xFF) shl 8) or (query[qEnd + 1].toInt() and 0xFF)
-        val qClass = ((query[qEnd + 2].toInt() and 0xFF) shl 8) or (query[qEnd + 3].toInt() and 0xFF)
-        if (qType != 28 || qClass != 1) return null
-
-        val out = query.copyOfRange(0, qEnd + 4)
-        out[2] = ((query[2].toInt() and 0x79) or 0x80).toByte()
-        out[3] = 0x80.toByte()
-        out[4] = 0x00
-        out[5] = 0x01
-        out[6] = 0x00
-        out[7] = 0x00
-        out[8] = 0x00
-        out[9] = 0x00
-        out[10] = 0x00
-        out[11] = 0x00
-        return out
-    }
-
     private fun resolveDnsWithCache(query: ByteArray): ByteArray? {
         if (query.size < 12) return null
-
-        buildInstantEmptyAaaaReply(query)?.let { return it }
 
         val keyBytes = query.copyOfRange(2, query.size)
         val cacheKey = Base64.getEncoder().encodeToString(keyBytes)
@@ -1310,8 +1214,5 @@ class LocalSocks5Server(
 
     companion object {
         private val NON_GAME_UDP_BLOCK_PORTS = setOf(80, 137, 138, 139, 443, 1900, 5353)
-        private const val MAX_ACTIVE_TCP = 160
-        private const val MAX_ACTIVE_NON_DNS_UDP = 128
-        private const val MAX_ACTIVE_UDP_HARD = 160
     }
 }
