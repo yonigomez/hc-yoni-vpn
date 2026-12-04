@@ -548,8 +548,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun reconcileConfigWithTunnel(base: VpnConfig): VpnConfig {
-        val st = VpnStateBus.state.value
-        val running = st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
+        val running = VpnStateBus.state.value.isActiveTunnel()
         val runningServerId = VpnStateBus.connectedServerId.value.trim()
 
         var resolved = base
@@ -729,8 +728,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isVpnActiveNow(): Boolean {
-        val st = VpnStateBus.state.value
-        return st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.RECONNECTING
+        return VpnStateBus.state.value.isActiveTunnel()
     }
 
     private fun handleIncomingIntent(incoming: Intent?) {
@@ -1271,7 +1269,8 @@ class MainActivity : AppCompatActivity() {
                     val updated = current.copy(wifiShareEnabled = enabled, wifiSharePort = port)
                     ConfigStore.saveConfig(this, updated)
                     applyConfigToUi(updated)
-                    if (VpnStateBus.state.value == VpnState.CONNECTED) {
+                    val curState = VpnStateBus.state.value
+                    if (curState == VpnState.CONNECTED || curState == VpnState.CONNECTED_NO_TRAFFIC) {
                         startService(
                             Intent(this, HcYoniVpnService::class.java).apply {
                                 action = HcYoniVpnService.ACTION_REFRESH_WIFI_SHARE
@@ -1452,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
                 .setMessage("¿Deseas borrar el servidor, payload y candados actuales para empezar de cero?")
                 .setPositiveButton("Sí, borrar") { _, _ ->
                     userDisconnectedManually = true
-                    if (VpnStateBus.state.value != VpnState.DISCONNECTED) {
+                    if (VpnStateBus.state.value.isActiveTunnel()) {
                         startService(Intent(this, HcYoniVpnService::class.java).apply { action = HcYoniVpnService.ACTION_DISCONNECT })
                     }
                     val blank = VpnConfig(
@@ -1762,9 +1761,8 @@ class MainActivity : AppCompatActivity() {
                         if (st == VpnState.CONNECTED && !syncedDuringCurrentVpn) {
                             syncedDuringCurrentVpn = true
                             delay(1_200)
-                            // Refresca servidores e íconos usando la conexión del túnel VPN en 4G
                             refreshPanelDataFromNetwork(silent = true, forceUiRefresh = true)
-                        } else if (st == VpnState.DISCONNECTED) {
+                        } else if (st == VpnState.DISCONNECTED || st.isErrorState()) {
                             syncedDuringCurrentVpn = false
                         }
                     }
@@ -1848,8 +1846,17 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.setTextColor(dark)
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
             }
+            VpnState.CONNECTED_NO_TRAFFIC -> {
+                binding.badgeStatus.text = "SIN TRÁFICO"
+                binding.badgeStatus.setTextColor(amber)
+                binding.btnConnectToggle.text = getString(R.string.btn_disconnect)
+                binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(amber)
+                binding.btnConnectToggle.setTextColor(dark)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
+                binding.tvDuration.setTextColor(amber)
+            }
             VpnState.RECONNECTING -> {
-                binding.badgeStatus.text = "RECONECTANDO"
+                binding.badgeStatus.text = "RECUPERANDO"
                 binding.badgeStatus.setTextColor(amber)
                 binding.btnConnectToggle.text = getString(R.string.btn_disconnect)
                 binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(blue)
@@ -1864,6 +1871,26 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.setTextColor(Color.WHITE)
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(Color.WHITE)
                 binding.tvDuration.setTextColor(activeSecondaryColor)
+            }
+            VpnState.AUTH_ERROR -> {
+                binding.badgeStatus.text = "ERROR ACCESO"
+                binding.badgeStatus.setTextColor(red)
+                binding.btnConnectToggle.text = getString(R.string.btn_connect)
+                binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(activePrimaryColor)
+                binding.btnConnectToggle.setTextColor(dark)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
+                binding.tvDuration.text = "0h 00m 00s"
+                binding.tvDuration.setTextColor(gray)
+            }
+            VpnState.SERVER_ERROR -> {
+                binding.badgeStatus.text = "ERROR SERVIDOR"
+                binding.badgeStatus.setTextColor(red)
+                binding.btnConnectToggle.text = getString(R.string.btn_connect)
+                binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(activePrimaryColor)
+                binding.btnConnectToggle.setTextColor(dark)
+                binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
+                binding.tvDuration.text = "0h 00m 00s"
+                binding.tvDuration.setTextColor(gray)
             }
             VpnState.ERROR -> {
                 binding.badgeStatus.text = "ERROR"
@@ -1882,7 +1909,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvDownSpeed.text = "↓ ${formatSize(stats.rxRateBps)}/s"
         binding.tvUpSpeed.text = "↑ ${formatSize(stats.txRateBps)}/s"
         binding.tvTotalTraffic.text = "Total: ${formatSize(stats.rxBytes + stats.txBytes)}"
-        if (stats.connectedSinceMs > 0L && VpnStateBus.state.value == VpnState.CONNECTED) {
+        val st = VpnStateBus.state.value
+        if (stats.connectedSinceMs > 0L && (st == VpnState.CONNECTED || st == VpnState.CONNECTED_NO_TRAFFIC)) {
             val sec = ((System.currentTimeMillis() - stats.connectedSinceMs) / 1000L).coerceAtLeast(0L)
             binding.tvDuration.text = String.format(
                 Locale.US,
@@ -1891,7 +1919,10 @@ class MainActivity : AppCompatActivity() {
                 (sec % 3600L) / 60L,
                 sec % 60L
             )
-            binding.tvDuration.setTextColor(activeSecondaryColor)
+            binding.tvDuration.setTextColor(
+                if (st == VpnState.CONNECTED) activeSecondaryColor
+                else ContextCompat.getColor(this, R.color.accent_amber)
+            )
         }
     }
 
