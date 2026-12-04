@@ -50,6 +50,14 @@ class SshTunnelManager {
         val hideServer = config.lockServerAndProxy || config.usePanelMode
         val hideCreds = config.lockCredentials || config.forceHwidAuth
 
+        val hiddenTerms = if (hideServer) {
+            (config.sshHost.split(";") + config.proxyHost.split(";") + config.sniHost.split(";"))
+                .map { it.trim() }
+                .filter { it.length >= 3 }
+        } else {
+            emptyList()
+        }
+
         JSch.setLogger(object : Logger {
             override fun isEnabled(level: Int): Boolean = level >= Logger.WARN
             override fun log(level: Int, message: String?) {
@@ -58,14 +66,16 @@ class SshTunnelManager {
                 if (lower.contains("expir") || lower.contains("vencid") || lower.contains("disconnect")) {
                     lastServerHint = message
                 }
-                if (hideServer && (message.contains("Permanently added", ignoreCase = true) ||
-                        (config.sshHost.isNotBlank() && message.contains(config.sshHost, ignoreCase = true)))
-                ) {
-                    VpnStateBus.log("SSH", "Llave del servidor verificada", LogLevel.INFO)
-                    return
+                if (hideServer) {
+                    if (message.contains("Permanently added", ignoreCase = true) ||
+                        hiddenTerms.any { message.contains(it, ignoreCase = true) }
+                    ) {
+                        VpnStateBus.log("SSH", "Error de conexión con el servidor protegido", LogLevel.WARN)
+                        return
+                    }
                 }
                 val mapped = if (level >= Logger.ERROR) LogLevel.ERROR else LogLevel.WARN
-                VpnStateBus.log("SSH", message, mapped)
+                VpnStateBus.log("SSH", if (hideServer) "Aviso de sesión SSH" else message, mapped)
             }
         })
 
@@ -209,6 +219,9 @@ class SshTunnelManager {
                 }
                 VpnStateBus.log("Acceso", "❌ $badCredsTxt", LogLevel.ERROR)
                 throw SshAuthException(badCredsTxt, isAccountExpired = false)
+            }
+            if (hideServer) {
+                throw IOException("Error de conexión con el servidor")
             }
             throw je
         }
