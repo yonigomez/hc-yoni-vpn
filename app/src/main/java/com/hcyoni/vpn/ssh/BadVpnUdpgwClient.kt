@@ -56,7 +56,7 @@ class BadVpnUdpgwClient(
             }
         }
     )
-    private val sendQueue = ArrayBlockingQueue<ByteArray>(1024)
+    private val sendQueue = ArrayBlockingQueue<ByteArray>(512)
 
     private val flowsByConId = ConcurrentHashMap<Int, FlowEntry>()
     private val conidByKey = ConcurrentHashMap<FlowKey, Int>()
@@ -74,6 +74,7 @@ class BadVpnUdpgwClient(
     private val loggedConnected = AtomicBoolean(false)
     private val loggedFirstReply = AtomicBoolean(false)
     private val lastFailureMs = AtomicLong(0L)
+    private val connectFailureStreak = AtomicInteger(0)
 
     fun prewarmAsync() {
         startSenderLoopOnce()
@@ -155,12 +156,30 @@ class BadVpnUdpgwClient(
         closed = true
         sendQueue.clear()
         resetConnection()
-        flowsByConId.clear()
-        conidByKey.clear()
-        freeConIds.clear()
+        synchronized(flowsByConId) {
+            flowsByConId.clear()
+            conidByKey.clear()
+            freeConIds.clear()
+        }
         try {
             workerExecutor.shutdownNow()
         } catch (_: Exception) {
+        }
+    }
+
+    private fun pruneIdleFlows() {
+        val now = System.currentTimeMillis()
+        synchronized(flowsByConId) {
+            if (flowsByConId.isEmpty()) return
+            val expired = flowsByConId.values.filter {
+                it.udpSocket.isClosed || (now - it.lastUsedMs.get()) > FLOW_IDLE_MS
+            }
+            for (old in expired) {
+                conidByKey.remove(old.key)
+                if (flowsByConId.remove(old.conid) != null) {
+                    freeConIds.offerLast(old.conid)
+                }
+            }
         }
     }
 
@@ -173,6 +192,7 @@ class BadVpnUdpgwClient(
                 } catch (_: Throwable) {
                 }
                 var lastKeepAliveMs = System.currentTimeMillis()
+                var lastPruneMs = System.currentTimeMillis()
                 val keepAliveFrame = byteArrayOf(0x03, 0x00, FLAG_KEEPALIVE.toByte(), 0x00, 0x00)
 
                 while (!closed) {
@@ -180,13 +200,19 @@ class BadVpnUdpgwClient(
                         val frame = sendQueue.poll(2, TimeUnit.SECONDS)
                         if (closed) break
 
+                        val now = System.currentTimeMillis()
+                        if (now - lastPruneMs >= 5_000L) {
+                            pruneIdleFlows()
+                            lastPruneMs = now
+                        }
+
                         if (frame != null) {
                             if (!ensureConnected(silentIfFail = false)) continue
                             val out = outputStream
                             if (out != null) {
                                 out.write(frame)
                                 var batched = 0
-                                while (batched < 32) {
+                                while (batched < 24) {
                                     val next = sendQueue.poll() ?: break
                                     out.write(next)
                                     batched++
@@ -195,7 +221,6 @@ class BadVpnUdpgwClient(
                                 lastKeepAliveMs = System.currentTimeMillis()
                             }
                         } else {
-                            val now = System.currentTimeMillis()
                             val ch = channel
                             if (ch != null && ch.isConnected && !ch.isClosed && now - lastKeepAliveMs >= 10_000L) {
                                 outputStream?.let { out ->
@@ -285,8 +310,14 @@ class BadVpnUdpgwClient(
             return true
         }
 
+        val backoffMs = when (connectFailureStreak.get()) {
+            0 -> 0L
+            1 -> 2_000L
+            2 -> 5_000L
+            else -> 10_000L
+        }
         val now = System.currentTimeMillis()
-        if (now - lastFailureMs.get() < 2_000L) {
+        if (backoffMs > 0L && (now - lastFailureMs.get()) < backoffMs) {
             return false
         }
 
@@ -315,6 +346,7 @@ class BadVpnUdpgwClient(
                 channel = ch
                 outputStream = chOut
                 lastFailureMs.set(0L)
+                connectFailureStreak.set(0)
 
                 if (loggedConnected.compareAndSet(false, true)) {
                     onLog("Motor Juegos / UDP listo (BadVPN UDPGW puerto $udpgwPort)", LogLevel.SUCCESS)
@@ -324,6 +356,7 @@ class BadVpnUdpgwClient(
                 return true
             } catch (t: Throwable) {
                 val prev = lastFailureMs.getAndSet(System.currentTimeMillis())
+                connectFailureStreak.incrementAndGet()
                 if (!silentIfFail && prev == 0L) {
                     onLog(
                         "UDPGW puerto $udpgwPort no disponible (${t.message ?: "cerrado"})",
@@ -437,7 +470,7 @@ class BadVpnUdpgwClient(
         private const val FLAG_KEEPALIVE = 1 shl 0
         private const val FLAG_REBIND = 1 shl 1
         private const val FLAG_IPV6 = 1 shl 3
-        private const val MAX_FLOW_SLOTS = 160
-        private const val FLOW_IDLE_MS = 25_000L
+        private const val MAX_FLOW_SLOTS = 48
+        private const val FLOW_IDLE_MS = 20_000L
     }
 }
