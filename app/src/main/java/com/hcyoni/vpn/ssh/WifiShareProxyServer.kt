@@ -2,7 +2,6 @@ package com.hcyoni.vpn.ssh
 
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.Session
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -11,7 +10,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.EOFException
@@ -25,11 +23,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.SynchronousQueue
-import java.util.concurrent.ThreadFactory
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.Executors
 
 class WifiShareProxyServer(
     private val sessionProvider: () -> Session?,
@@ -37,21 +31,7 @@ class WifiShareProxyServer(
     private val onBytesTx: (Long) -> Unit,
     private val onBytesRx: (Long) -> Unit
 ) {
-    private val threadCounter = AtomicInteger(0)
-    private val activeClients = AtomicInteger(0)
-
-    private val executor = ThreadPoolExecutor(
-        4,
-        128,
-        35L,
-        TimeUnit.SECONDS,
-        SynchronousQueue(),
-        ThreadFactory { runnable ->
-            Thread(runnable, "HCYoni-WifiShare-${threadCounter.incrementAndGet()}").apply {
-                isDaemon = true
-            }
-        }
-    )
+    private val executor = Executors.newCachedThreadPool()
     private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
 
     private val activeSockets = ConcurrentHashMap.newKeySet<Closeable>()
@@ -69,25 +49,10 @@ class WifiShareProxyServer(
             while (isActive && !server.isClosed) {
                 try {
                     val client = server.accept()
-                    try {
-                        client.tcpNoDelay = true
-                        client.receiveBufferSize = 65_536
-                        client.sendBufferSize = 65_536
-                    } catch (_: Throwable) {
-                    }
+                    client.tcpNoDelay = true
                     activeSockets.add(client)
-                    try {
-                        launch { handleProxyClient(client) }
-                    } catch (_: Throwable) {
-                        activeSockets.remove(client)
-                        try {
-                            client.close()
-                        } catch (_: Throwable) {
-                        }
-                    }
+                    launch { handleProxyClient(client) }
                 } catch (_: IOException) {
-                    break
-                } catch (_: Throwable) {
                     break
                 }
             }
@@ -127,20 +92,10 @@ class WifiShareProxyServer(
     }
 
     private suspend fun handleProxyClient(client: Socket) {
-        if (activeClients.incrementAndGet() > MAX_ACTIVE_CLIENTS) {
-            activeClients.decrementAndGet()
-            activeSockets.remove(client)
-            try {
-                client.close()
-            } catch (_: Throwable) {
-            }
-            return
-        }
-
         var channel: ChannelDirectTCPIP? = null
         try {
             client.soTimeout = 15_000
-            val clientIn = BufferedInputStream(client.getInputStream(), 16_384)
+            val clientIn = client.getInputStream()
             val clientOut = client.getOutputStream()
 
             val headerLines = readHttpHeaders(clientIn)
@@ -220,14 +175,14 @@ class WifiShareProxyServer(
 
             coroutineScope {
                 val up = launch {
-                    pump(clientIn, sshOut, 24_576) { onBytesTx(it) }
+                    pump(clientIn, sshOut) { onBytesTx(it) }
                     try {
                         sshOut.close()
                     } catch (_: Exception) {
                     }
                 }
                 val down = launch {
-                    pump(sshIn, clientOut, 32_768) { onBytesRx(it) }
+                    pump(sshIn, clientOut) { onBytesRx(it) }
                     try {
                         client.shutdownOutput()
                     } catch (_: Exception) {
@@ -240,22 +195,19 @@ class WifiShareProxyServer(
                 up.join()
                 down.join()
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
         } finally {
-            activeClients.decrementAndGet()
             if (channel != null) {
                 activeChannels.remove(channel)
                 try {
                     channel.disconnect()
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
                 }
             }
             activeSockets.remove(client)
             try {
                 client.close()
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
             }
         }
     }
@@ -295,27 +247,22 @@ class WifiShareProxyServer(
         return sb.toString().toByteArray(Charsets.ISO_8859_1)
     }
 
-    private fun pump(input: InputStream, output: OutputStream, bufSize: Int, onBytes: (Long) -> Unit) {
-        val buf = ByteArray(bufSize)
+    private fun pump(input: InputStream, output: OutputStream, onBytes: (Long) -> Unit) {
+        val buf = ByteArray(16_384)
         try {
             while (true) {
                 val n = input.read(buf)
                 if (n <= 0) break
                 output.write(buf, 0, n)
+                output.flush()
                 onBytes(n.toLong())
-                if (input.available() <= 0) {
-                    output.flush()
-                }
             }
         } catch (_: EOFException) {
         } catch (_: IOException) {
-        } catch (_: Throwable) {
         }
     }
 
     companion object {
-        private const val MAX_ACTIVE_CLIENTS = 48
-
         fun detectHotspotIpAddress(): String {
             var fallbackLan: String? = null
             try {
