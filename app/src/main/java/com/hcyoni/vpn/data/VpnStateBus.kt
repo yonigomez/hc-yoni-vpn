@@ -34,6 +34,9 @@ object VpnStateBus {
     @Volatile
     private var isServiceHost: Boolean = false
 
+    @Volatile
+    private var lastLogsStamp: String = ""
+
     private val _state = MutableStateFlow(VpnState.DISCONNECTED)
     val state: StateFlow<VpnState> = _state.asStateFlow()
 
@@ -97,7 +100,7 @@ object VpnStateBus {
     fun updateState(newState: VpnState, message: String) {
         _state.value = newState
         _statusMessage.value = message
-        if (newState == VpnState.DISCONNECTED || newState == VpnState.ERROR) {
+        if (!newState.isActiveTunnel()) {
             _connectedServerId.value = ""
             _connectedProfileName.value = ""
         }
@@ -159,7 +162,6 @@ object VpnStateBus {
         if (!logWriteQueued.compareAndSet(false, true)) return
         logIoExecutor.execute {
             try {
-                // Pequeña ventana para agrupar ráfagas sin trabar el túnel
                 Thread.sleep(60)
             } catch (_: InterruptedException) {
             }
@@ -176,6 +178,7 @@ object VpnStateBus {
     @Synchronized
     fun clearLogs() {
         _logs.value = emptyList()
+        lastLogsStamp = ""
         val ctx = appContext ?: return
         synchronized(diskLock) {
             try {
@@ -191,7 +194,7 @@ object VpnStateBus {
     fun syncFromDisk(context: Context, onlyLogs: Boolean = false) {
         val ctx = context.applicationContext
         appContext = ctx
-        syncLogsFromDisk(ctx)
+        syncLogsFromDiskIfChanged(ctx)
         if (onlyLogs) return
 
         val stateFile = File(ctx.filesDir, "vpn_state_snapshot.json")
@@ -214,7 +217,7 @@ object VpnStateBus {
             val st = VpnState.entries.firstOrNull { it.name == stName } ?: VpnState.DISCONNECTED
             val msg = obj.optString("message", "Listo para conectar")
 
-            if (st != VpnState.DISCONNECTED && !isServiceProcessAlive(ctx, pid)) {
+            if (st.isActiveTunnel() && !isServiceProcessAlive(ctx, pid)) {
                 _state.value = VpnState.DISCONNECTED
                 _statusMessage.value = "Desconectado"
                 _stats.value = TrafficStats()
@@ -238,16 +241,17 @@ object VpnStateBus {
         }
     }
 
-    private fun syncLogsFromDisk(ctx: Context) {
+    private fun syncLogsFromDiskIfChanged(ctx: Context) {
         val logsFile = File(ctx.filesDir, "vpn_logs_snapshot.json")
         val raw = synchronized(diskLock) {
-            if (logsFile.exists()) {
-                try {
-                    logsFile.readText(Charsets.UTF_8)
-                } catch (_: Exception) {
-                    null
-                }
-            } else {
+            if (!logsFile.exists()) return
+            val stamp = "${logsFile.lastModified()}:${logsFile.length()}"
+            if (stamp == lastLogsStamp) return
+            try {
+                val content = logsFile.readText(Charsets.UTF_8)
+                lastLogsStamp = stamp
+                content
+            } catch (_: Exception) {
                 null
             }
         } ?: return
