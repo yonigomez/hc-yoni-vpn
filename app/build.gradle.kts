@@ -12,19 +12,22 @@ android {
         applicationId = "com.hcyoni.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "7.0.0"
+        versionCode = 8
+        versionName = "8.0.0"
     }
 
     signingConfigs {
         create("release") {
             val ksPath = System.getenv("YONI_KEYSTORE_PATH") ?: "release.keystore"
+            val ksPass = System.getenv("YONI_KEYSTORE_PASS") ?: ""
+            val kAlias = System.getenv("YONI_KEY_ALIAS") ?: ""
+            val kPass = System.getenv("YONI_KEY_PASS") ?: ""
             val ksFile = file(ksPath)
-            if (ksFile.exists()) {
+            if (ksFile.exists() && ksPass.isNotEmpty() && kAlias.isNotEmpty() && kPass.isNotEmpty()) {
                 storeFile = ksFile
-                storePassword = System.getenv("YONI_KEYSTORE_PASS") ?: ""
-                keyAlias = System.getenv("YONI_KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("YONI_KEY_PASS") ?: ""
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
             }
         }
     }
@@ -37,7 +40,8 @@ android {
     buildTypes {
         release {
             val ksFile = file(System.getenv("YONI_KEYSTORE_PATH") ?: "release.keystore")
-            if (ksFile.exists()) {
+            val hasSecrets = ksFile.exists() && !System.getenv("YONI_KEYSTORE_PASS").isNullOrEmpty()
+            if (hasSecrets) {
                 signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = false
