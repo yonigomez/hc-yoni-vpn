@@ -16,7 +16,6 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.Executors
-import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -47,15 +46,7 @@ class BadVpnUdpgwClient(
     )
 
     private val lock = Any()
-    private val threadCounter = AtomicInteger(0)
-    private val workerExecutor = Executors.newFixedThreadPool(
-        6,
-        ThreadFactory { r ->
-            Thread(r, "HCYoni-UDPGW-${threadCounter.incrementAndGet()}").apply {
-                isDaemon = true
-            }
-        }
-    )
+    private val workerExecutor = Executors.newCachedThreadPool()
     private val sendQueue = ArrayBlockingQueue<ByteArray>(512)
 
     private val flowsByConId = ConcurrentHashMap<Int, FlowEntry>()
@@ -74,17 +65,13 @@ class BadVpnUdpgwClient(
     private val loggedConnected = AtomicBoolean(false)
     private val loggedFirstReply = AtomicBoolean(false)
     private val lastFailureMs = AtomicLong(0L)
-    private val connectFailureStreak = AtomicInteger(0)
 
     fun prewarmAsync() {
         startSenderLoopOnce()
-        try {
-            workerExecutor.execute {
-                if (!closed) {
-                    ensureConnected(silentIfFail = true)
-                }
+        workerExecutor.execute {
+            if (!closed) {
+                ensureConnected(silentIfFail = true)
             }
-        } catch (_: Throwable) {
         }
     }
 
@@ -156,91 +143,62 @@ class BadVpnUdpgwClient(
         closed = true
         sendQueue.clear()
         resetConnection()
-        synchronized(flowsByConId) {
-            flowsByConId.clear()
-            conidByKey.clear()
-            freeConIds.clear()
-        }
+        flowsByConId.clear()
+        conidByKey.clear()
+        freeConIds.clear()
         try {
             workerExecutor.shutdownNow()
         } catch (_: Exception) {
         }
     }
 
-    private fun pruneIdleFlows() {
-        val now = System.currentTimeMillis()
-        synchronized(flowsByConId) {
-            if (flowsByConId.isEmpty()) return
-            val expired = flowsByConId.values.filter {
-                it.udpSocket.isClosed || (now - it.lastUsedMs.get()) > FLOW_IDLE_MS
-            }
-            for (old in expired) {
-                conidByKey.remove(old.key)
-                if (flowsByConId.remove(old.conid) != null) {
-                    freeConIds.offerLast(old.conid)
-                }
-            }
-        }
-    }
-
     private fun startSenderLoopOnce() {
         if (!senderStarted.compareAndSet(false, true)) return
-        try {
-            workerExecutor.execute {
+        workerExecutor.execute {
+            try {
+                Thread.currentThread().priority = Thread.MAX_PRIORITY
+            } catch (_: Exception) {
+            }
+            var lastKeepAliveMs = System.currentTimeMillis()
+            val keepAliveFrame = byteArrayOf(0x03, 0x00, FLAG_KEEPALIVE.toByte(), 0x00, 0x00)
+
+            while (!closed) {
                 try {
-                    Thread.currentThread().priority = Thread.MAX_PRIORITY
-                } catch (_: Throwable) {
-                }
-                var lastKeepAliveMs = System.currentTimeMillis()
-                var lastPruneMs = System.currentTimeMillis()
-                val keepAliveFrame = byteArrayOf(0x03, 0x00, FLAG_KEEPALIVE.toByte(), 0x00, 0x00)
+                    val frame = sendQueue.poll(2, TimeUnit.SECONDS)
+                    if (closed) break
 
-                while (!closed) {
-                    try {
-                        val frame = sendQueue.poll(2, TimeUnit.SECONDS)
-                        if (closed) break
-
+                    if (frame != null) {
+                        if (!ensureConnected(silentIfFail = false)) continue
+                        val out = outputStream
+                        if (out != null) {
+                            out.write(frame)
+                            var batched = 0
+                            while (batched < 24) {
+                                val next = sendQueue.poll() ?: break
+                                out.write(next)
+                                batched++
+                            }
+                            out.flush()
+                            lastKeepAliveMs = System.currentTimeMillis()
+                        }
+                    } else {
                         val now = System.currentTimeMillis()
-                        if (now - lastPruneMs >= 5_000L) {
-                            pruneIdleFlows()
-                            lastPruneMs = now
-                        }
-
-                        if (frame != null) {
-                            if (!ensureConnected(silentIfFail = false)) continue
-                            val out = outputStream
-                            if (out != null) {
-                                out.write(frame)
-                                var batched = 0
-                                while (batched < 24) {
-                                    val next = sendQueue.poll() ?: break
-                                    out.write(next)
-                                    batched++
-                                }
+                        val ch = channel
+                        if (ch != null && ch.isConnected && !ch.isClosed && now - lastKeepAliveMs >= 10_000L) {
+                            outputStream?.let { out ->
+                                out.write(keepAliveFrame)
                                 out.flush()
-                                lastKeepAliveMs = System.currentTimeMillis()
-                            }
-                        } else {
-                            val ch = channel
-                            if (ch != null && ch.isConnected && !ch.isClosed && now - lastKeepAliveMs >= 10_000L) {
-                                outputStream?.let { out ->
-                                    out.write(keepAliveFrame)
-                                    out.flush()
-                                    lastKeepAliveMs = now
-                                }
+                                lastKeepAliveMs = now
                             }
                         }
-                    } catch (_: InterruptedException) {
-                        break
-                    } catch (_: IOException) {
-                        resetConnection()
-                    } catch (_: Throwable) {
-                        resetConnection()
                     }
+                } catch (_: InterruptedException) {
+                    break
+                } catch (_: IOException) {
+                    resetConnection()
+                } catch (_: Exception) {
                 }
             }
-        } catch (_: Throwable) {
-            senderStarted.set(false)
         }
     }
 
@@ -310,14 +268,8 @@ class BadVpnUdpgwClient(
             return true
         }
 
-        val backoffMs = when (connectFailureStreak.get()) {
-            0 -> 0L
-            1 -> 2_000L
-            2 -> 5_000L
-            else -> 10_000L
-        }
         val now = System.currentTimeMillis()
-        if (backoffMs > 0L && (now - lastFailureMs.get()) < backoffMs) {
+        if (now - lastFailureMs.get() < 2_000L) {
             return false
         }
 
@@ -346,7 +298,6 @@ class BadVpnUdpgwClient(
                 channel = ch
                 outputStream = chOut
                 lastFailureMs.set(0L)
-                connectFailureStreak.set(0)
 
                 if (loggedConnected.compareAndSet(false, true)) {
                     onLog("Motor Juegos / UDP listo (BadVPN UDPGW puerto $udpgwPort)", LogLevel.SUCCESS)
@@ -354,18 +305,17 @@ class BadVpnUdpgwClient(
 
                 startReaderThread(ch, chIn)
                 return true
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 val prev = lastFailureMs.getAndSet(System.currentTimeMillis())
-                connectFailureStreak.incrementAndGet()
                 if (!silentIfFail && prev == 0L) {
                     onLog(
-                        "UDPGW puerto $udpgwPort no disponible (${t.message ?: "cerrado"})",
+                        "UDPGW puerto $udpgwPort no disponible (${e.message ?: "cerrado"})",
                         LogLevel.WARN
                     )
                 }
                 try {
                     ch?.disconnect()
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
                 }
                 channel = null
                 outputStream = null
@@ -375,83 +325,79 @@ class BadVpnUdpgwClient(
     }
 
     private fun startReaderThread(activeChannel: ChannelDirectTCPIP, input: DataInputStream) {
-        try {
-            workerExecutor.execute {
-                try {
-                    Thread.currentThread().priority = Thread.MAX_PRIORITY
-                } catch (_: Throwable) {
+        workerExecutor.execute {
+            try {
+                Thread.currentThread().priority = Thread.MAX_PRIORITY
+            } catch (_: Exception) {
+            }
+            try {
+                while (!closed && activeChannel.isConnected && !activeChannel.isClosed) {
+                    val b0 = input.read()
+                    if (b0 == -1) break
+                    val b1 = input.read()
+                    if (b1 == -1) break
+                    val frameLen = (b0 and 0xFF) or ((b1 and 0xFF) shl 8)
+                    if (frameLen <= 0 || frameLen > 32_768) break
+
+                    val frame = ByteArray(frameLen)
+                    input.readFully(frame)
+                    if (frameLen < 3) continue
+
+                    val flags = frame[0].toInt() and 0xFF
+                    if ((flags and FLAG_KEEPALIVE) != 0) continue
+
+                    val conid = (frame[1].toInt() and 0xFF) or ((frame[2].toInt() and 0xFF) shl 8)
+                    val isReplyIpv6 = (flags and FLAG_IPV6) != 0
+                    val addrSize = if (isReplyIpv6) 18 else 6
+                    val payloadOffset = 3 + addrSize
+                    if (frameLen <= payloadOffset) continue
+
+                    val entry = flowsByConId[conid] ?: continue
+                    if (entry.udpSocket.isClosed) {
+                        unregisterSocket(entry.udpSocket)
+                        continue
+                    }
+                    entry.lastUsedMs.set(System.currentTimeMillis())
+
+                    val udpPayloadSize = frameLen - payloadOffset
+                    onBytesRx(udpPayloadSize.toLong())
+
+                    val headerBytes = if (entry.atyp == 0x01 && !isReplyIpv6) {
+                        byteArrayOf(
+                            0x01,
+                            frame[3], frame[4], frame[5], frame[6],
+                            frame[7], frame[8]
+                        )
+                    } else {
+                        entry.socksAddrHeader
+                    }
+
+                    val outPacket = ByteArray(3 + headerBytes.size + udpPayloadSize)
+                    outPacket[0] = 0
+                    outPacket[1] = 0
+                    outPacket[2] = 0
+                    System.arraycopy(headerBytes, 0, outPacket, 3, headerBytes.size)
+                    System.arraycopy(frame, payloadOffset, outPacket, 3 + headerBytes.size, udpPayloadSize)
+
+                    if (loggedFirstReply.compareAndSet(false, true)) {
+                        onLog("Paquetes UDP de juegos recibiéndose correctamente", LogLevel.SUCCESS)
+                    }
+
+                    try {
+                        entry.udpSocket.send(
+                            DatagramPacket(outPacket, outPacket.size, entry.clientAddr)
+                        )
+                    } catch (_: IOException) {
+                        unregisterSocket(entry.udpSocket)
+                    }
                 }
-                try {
-                    while (!closed && activeChannel.isConnected && !activeChannel.isClosed) {
-                        val b0 = input.read()
-                        if (b0 == -1) break
-                        val b1 = input.read()
-                        if (b1 == -1) break
-                        val frameLen = (b0 and 0xFF) or ((b1 and 0xFF) shl 8)
-                        if (frameLen <= 0 || frameLen > 32_768) break
-
-                        val frame = ByteArray(frameLen)
-                        input.readFully(frame)
-                        if (frameLen < 3) continue
-
-                        val flags = frame[0].toInt() and 0xFF
-                        if ((flags and FLAG_KEEPALIVE) != 0) continue
-
-                        val conid = (frame[1].toInt() and 0xFF) or ((frame[2].toInt() and 0xFF) shl 8)
-                        val isReplyIpv6 = (flags and FLAG_IPV6) != 0
-                        val addrSize = if (isReplyIpv6) 18 else 6
-                        val payloadOffset = 3 + addrSize
-                        if (frameLen <= payloadOffset) continue
-
-                        val entry = flowsByConId[conid] ?: continue
-                        if (entry.udpSocket.isClosed) {
-                            unregisterSocket(entry.udpSocket)
-                            continue
-                        }
-                        entry.lastUsedMs.set(System.currentTimeMillis())
-
-                        val udpPayloadSize = frameLen - payloadOffset
-                        onBytesRx(udpPayloadSize.toLong())
-
-                        val headerBytes = if (entry.atyp == 0x01 && !isReplyIpv6) {
-                            byteArrayOf(
-                                0x01,
-                                frame[3], frame[4], frame[5], frame[6],
-                                frame[7], frame[8]
-                            )
-                        } else {
-                            entry.socksAddrHeader
-                        }
-
-                        val outPacket = ByteArray(3 + headerBytes.size + udpPayloadSize)
-                        outPacket[0] = 0
-                        outPacket[1] = 0
-                        outPacket[2] = 0
-                        System.arraycopy(headerBytes, 0, outPacket, 3, headerBytes.size)
-                        System.arraycopy(frame, payloadOffset, outPacket, 3 + headerBytes.size, udpPayloadSize)
-
-                        if (loggedFirstReply.compareAndSet(false, true)) {
-                            onLog("Paquetes UDP de juegos/cámaras recibiéndose correctamente", LogLevel.SUCCESS)
-                        }
-
-                        try {
-                            entry.udpSocket.send(
-                                DatagramPacket(outPacket, outPacket.size, entry.clientAddr)
-                            )
-                        } catch (_: IOException) {
-                            unregisterSocket(entry.udpSocket)
-                        }
-                    }
-                } catch (_: EOFException) {
-                } catch (_: IOException) {
-                } catch (_: Throwable) {
-                } finally {
-                    if (channel == activeChannel) {
-                        resetConnection()
-                    }
+            } catch (_: EOFException) {
+            } catch (_: IOException) {
+            } finally {
+                if (channel == activeChannel) {
+                    resetConnection()
                 }
             }
-        } catch (_: Throwable) {
         }
     }
 
@@ -460,7 +406,7 @@ class BadVpnUdpgwClient(
             outputStream = null
             try {
                 channel?.disconnect()
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
             }
             channel = null
         }
@@ -470,7 +416,7 @@ class BadVpnUdpgwClient(
         private const val FLAG_KEEPALIVE = 1 shl 0
         private const val FLAG_REBIND = 1 shl 1
         private const val FLAG_IPV6 = 1 shl 3
-        private const val MAX_FLOW_SLOTS = 48
-        private const val FLOW_IDLE_MS = 20_000L
+        private const val MAX_FLOW_SLOTS = 96
+        private const val FLOW_IDLE_MS = 45_000L
     }
 }
