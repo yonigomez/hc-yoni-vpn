@@ -3,7 +3,6 @@ package com.hcyoni.vpn.data
 import android.content.Context
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.util.BatteryAndSystemHelper
-import com.hcyoni.vpn.util.SecurityAndDeviceHelper
 import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
@@ -25,27 +24,20 @@ object ConfigStore {
     private const val FILE_ACTIVE_CONFIG = "active_config.json"
     private const val FILE_LAST_CONNECTED = "vpn_last_connected.flag"
     private const val FILE_SEEN_NOTICES = "seen_notices.json"
-    private const val FILE_KNOWN_HOSTS = "ssh_known_hosts"
 
     private val fileLock = Any()
 
     fun saveConfig(context: Context, config: VpnConfig) {
         val ctx = context.applicationContext
-        val plainJson = config.toJson(includeSecrets = true)
-        val encrypted = SecurityAndDeviceHelper.encryptLocalStorage(ctx, plainJson)
-        writeFileAtomic(File(ctx.filesDir, FILE_ACTIVE_CONFIG), encrypted)
+        val json = config.toJson(includeSecrets = true)
+        writeFileAtomic(File(ctx.filesDir, FILE_ACTIVE_CONFIG), json)
 
-        if (config.sshHost.isBlank()) {
-            clearKnownSshHosts(ctx)
-        }
-
-        // Eliminar cualquier copia heredada en texto plano de SharedPreferences
         try {
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_PANEL_URL)
-                .remove(KEY_CONFIG_JSON)
-                .apply()
+                .putString(KEY_CONFIG_JSON, json)
+                .commit()
         } catch (_: Exception) {
         }
     }
@@ -56,14 +48,7 @@ object ConfigStore {
         val rawFromFile = readFileText(file)
         if (!rawFromFile.isNullOrBlank()) {
             return try {
-                val trimmed = rawFromFile.trim()
-                val json = SecurityAndDeviceHelper.decryptLocalStorage(ctx, trimmed)
-                val parsed = VpnConfig.fromJson(json)
-                if (trimmed.startsWith("{")) {
-                    // Migración transparente de archivo en texto plano a formato cifrado
-                    saveConfig(ctx, parsed)
-                }
-                parsed
+                VpnConfig.fromJson(rawFromFile)
             } catch (_: Exception) {
                 VpnConfig(usePanelMode = isTvModeEnabled(ctx))
             }
@@ -81,34 +66,10 @@ object ConfigStore {
 
         return try {
             val parsed = VpnConfig.fromJson(legacyRaw)
-            saveConfig(ctx, parsed)
+            writeFileAtomic(file, parsed.toJson(includeSecrets = true))
             parsed
         } catch (_: Exception) {
             VpnConfig(usePanelMode = isTvModeEnabled(ctx))
-        }
-    }
-
-    fun getKnownSshHostsFile(context: Context): File {
-        val file = File(context.applicationContext.filesDir, FILE_KNOWN_HOSTS)
-        synchronized(fileLock) {
-            if (!file.exists()) {
-                try {
-                    file.parentFile?.mkdirs()
-                    file.createNewFile()
-                } catch (_: Exception) {
-                }
-            }
-        }
-        return file
-    }
-
-    fun clearKnownSshHosts(context: Context) {
-        val file = File(context.applicationContext.filesDir, FILE_KNOWN_HOSTS)
-        synchronized(fileLock) {
-            try {
-                if (file.exists()) file.writeText("", Charsets.UTF_8)
-            } catch (_: Exception) {
-            }
         }
     }
 
