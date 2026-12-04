@@ -11,12 +11,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.SequenceInputStream
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketAddress
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
@@ -26,6 +28,7 @@ import java.util.regex.Matcher
 import java.util.regex.Pattern
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
@@ -66,8 +69,8 @@ object PayloadInjector {
         socketProtector: (Socket) -> Unit,
         onLog: (String, LogLevel) -> Unit
     ): Socket {
-        val hideServer = config.lockServerAndProxy
-        val hidePayload = config.lockPayload
+        val hideServer = config.lockServerAndProxy || config.usePanelMode
+        val hidePayload = config.lockPayload || config.usePanelMode
 
         val rotIdx = rotationCounter.getAndIncrement()
         val effectiveSshHost = pickRotatedValue(config.sshHost, rotIdx)
@@ -161,7 +164,20 @@ object PayloadInjector {
             } catch (_: Exception) {
             }
             if (t is SshAuthException) throw t
+            if (hideServer) {
+                throw IOException(sanitizeNetworkThrowable(t))
+            }
             throw if (t is IOException) t else IOException(t.message ?: "Error al inyectar payload", t)
+        }
+    }
+
+    private fun sanitizeNetworkThrowable(t: Throwable): String {
+        return when (t) {
+            is UnknownHostException -> "Error de conexión (sin respuesta de red o servidor no resuelto)"
+            is SocketTimeoutException -> "Error de conexión (tiempo de espera agotado)"
+            is ConnectException -> "Error de conexión (servidor no accesible)"
+            is SSLException -> "Error SSL/TLS al conectar"
+            else -> "Error de conexión"
         }
     }
 
