@@ -1,4 +1,6 @@
--keep class hev.htproxy.TProxyService { *; }
+-keep class hev.htproxy.** { *; }
 -keep class com.jcraft.jsch.** { *; }
+-keep class com.hcyoni.vpn.model.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod
 -dontwarn org.ietf.jgss.**
 -dontwarn java.lang.invoke.**
