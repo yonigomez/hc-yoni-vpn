@@ -529,8 +529,8 @@ class HcYoniVpnService : VpnService() {
             try {
                 socket.tcpNoDelay = true
                 socket.trafficClass = 0x10
-                socket.sendBufferSize = 131_072
-                socket.receiveBufferSize = 262_144
+                socket.sendBufferSize = 262_144
+                socket.receiveBufferSize = 524_288
             } catch (_: Exception) {
             }
             try {
@@ -604,7 +604,7 @@ class HcYoniVpnService : VpnService() {
         val gamingActive = config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()
         VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
 
-        // Verifica conectividad real sin bloquear ni matar tráfico de apps en marcha
+        // Comprueba tráfico sin desconectar si demora inicialmente; pasa a CONNECTED al llegar datos
         val probeOk = socks.probeTunnelConnectivity()
         if (!shouldRun || sessionSeq.get() != mySeq) {
             teardownPipeline()
@@ -634,7 +634,7 @@ class HcYoniVpnService : VpnService() {
             )
             VpnStateBus.log(
                 "Red",
-                "Túnel SSH activo; aguardando tráfico de salida/entrada...",
+                "Túnel SSH activo; aguardando respuesta inicial...",
                 LogLevel.WARN
             )
             updateNotification("Conectado sin tráfico • $label")
@@ -778,8 +778,6 @@ class HcYoniVpnService : VpnService() {
     }
 
     private fun writeHevConfigFile(socksPort: Int, config: VpnConfig, logPath: String): File {
-        // Todos los teléfonos normales (3 GB, 4 GB como ZTE Blade A56 Pro, 6-12+ GB) usan búferes turbo completos;
-        // solo equipos Android Go <= 2.4 GB usan modo compacto.
         val goLowRam = isAndroidGoLowRamDevice()
         val tcpBuf = if (goLowRam) 65536 else 131072
         val udpRecvBuf = if (goLowRam) 524288 else 1048576
@@ -804,8 +802,8 @@ class HcYoniVpnService : VpnService() {
         sb.append("  udp-copy-buffer-nums: ").append(udpCopyNums).append('\n')
         sb.append("  max-session-count: ").append(maxSessions).append('\n')
         sb.append("  connect-timeout: 10000\n")
-        sb.append("  tcp-read-write-timeout: 180000\n")
-        sb.append("  udp-read-write-timeout: 45000\n")
+        sb.append("  tcp-read-write-timeout: 60000\n")
+        sb.append("  udp-read-write-timeout: 25000\n")
         sb.append("  log-file: '").append(logPath).append("'\n")
         sb.append("  log-level: warn\n")
 
