@@ -1,6 +1,8 @@
 package com.hcyoni.vpn.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -41,6 +43,7 @@ import com.hcyoni.vpn.model.PanelServerItem
 import com.hcyoni.vpn.model.PanelSyncResponse
 import com.hcyoni.vpn.model.PanelTheme
 import com.hcyoni.vpn.model.PanelUpdateInfo
+import com.hcyoni.vpn.util.ServerPingHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,6 +51,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -65,6 +69,8 @@ object PanelUiHelper {
         container: LinearLayout,
         servers: List<PanelServerItem>,
         selectedId: String,
+        latencies: Map<String, Long> = emptyMap(),
+        isPinging: Boolean = false,
         onServerSelected: (PanelServerItem) -> Unit
     ) {
         container.removeAllViews()
@@ -181,6 +187,7 @@ object PanelUiHelper {
             }
 
             val badges = buildList {
+                if (srv.totalMethodsCount() > 1) add("⚡ ${srv.totalMethodsCount()} métodos")
                 if (srv.forceHwidAuth) add("HWID")
                 if (srv.expiryDateMillis > 0L) {
                     val fmt = SimpleDateFormat("dd/MM", Locale.getDefault())
@@ -197,19 +204,198 @@ object PanelUiHelper {
                 col.addView(tvMeta)
             }
 
+            val pingMs = latencies[srv.id] ?: ServerPingHelper.getCachedPing(srv.id)
+            val tvPing = TextView(context).apply {
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(
+                    (8 * density).toInt(),
+                    (3 * density).toInt(),
+                    (8 * density).toInt(),
+                    (3 * density).toInt()
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = (6 * density).toInt()
+                    marginEnd = (4 * density).toInt()
+                }
+                when {
+                    pingMs != null -> {
+                        val quality = ServerPingHelper.classifyQuality(pingMs)
+                        val color = when (quality) {
+                            ServerPingHelper.PingQuality.EXCELLENT -> secondaryAccent
+                            ServerPingHelper.PingQuality.GOOD -> Color.parseColor("#FFB800")
+                            ServerPingHelper.PingQuality.SLOW -> Color.parseColor("#FF7A59")
+                            ServerPingHelper.PingQuality.OFFLINE -> Color.parseColor("#FF3366")
+                        }
+                        text = ServerPingHelper.formatPingLabel(pingMs)
+                        setTextColor(color)
+                        background = GradientDrawable().apply {
+                            cornerRadius = 50f * density
+                            setColor(withAlpha(color, 28))
+                            setStroke((1f * density).toInt(), withAlpha(color, 130))
+                        }
+                    }
+                    isPinging -> {
+                        text = "•••"
+                        setTextColor(txtSecondary)
+                        background = GradientDrawable().apply {
+                            cornerRadius = 50f * density
+                            setColor(Color.parseColor("#1A263D"))
+                            setStroke((1f * density).toInt(), stroke)
+                        }
+                    }
+                    else -> {
+                        visibility = View.GONE
+                    }
+                }
+            }
+
             val tvCheck = TextView(context).apply {
                 text = if (isSelected) "●" else "○"
                 textSize = 16f
                 setTextColor(if (isSelected) secondaryAccent else txtSecondary)
-                setPadding((8 * density).toInt(), 0, 0, 0)
+                setPadding((6 * density).toInt(), 0, 0, 0)
             }
 
             card.addView(iconHolder)
             card.addView(col)
+            card.addView(tvPing)
             card.addView(tvCheck)
             card.setOnClickListener { onServerSelected(srv) }
             container.addView(card)
         }
+    }
+
+    fun showSmartRenewalDialog(
+        context: Context,
+        title: String,
+        message: String,
+        myHwid: String,
+        storeUrl: String,
+        onFallbackWhatsApp: (() -> Unit)? = null
+    ) {
+        val density = context.resources.displayMetrics.density
+        val activeTheme = PanelRepository.resolveTheme(
+            PanelRepository.loadCached(context),
+            ConfigStore.loadActiveThemeId(context)
+        )
+        val primaryAccent = safeColor(activeTheme.accentPrimary, ContextCompat.getColor(context, R.color.accent_cyan))
+        val secondaryAccent = safeColor(activeTheme.accentSecondary, ContextCompat.getColor(context, R.color.accent_green))
+        val txtPrimary = ContextCompat.getColor(context, R.color.text_primary)
+        val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (20 * density).toInt(),
+                (14 * density).toInt(),
+                (20 * density).toInt(),
+                (8 * density).toInt()
+            )
+        }
+
+        val tvMsg = TextView(context).apply {
+            text = message
+            textSize = 13.5f
+            setTextColor(txtPrimary)
+            setLineSpacing(4f, 1f)
+        }
+
+        val hwidCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (12 * density).toInt(),
+                (10 * density).toInt(),
+                (12 * density).toInt(),
+                (10 * density).toInt()
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (12 * density).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * density
+                setColor(Color.parseColor("#0A1324"))
+                setStroke((1.2f * density).toInt(), withAlpha(primaryAccent, 140))
+            }
+        }
+
+        val tvHwidTitle = TextView(context).apply {
+            text = "TU IDENTIFICADOR HWID (SE COPIA AUTOMÁTICAMENTE)"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(primaryAccent)
+        }
+
+        val tvHwidValue = TextView(context).apply {
+            text = myHwid
+            textSize = 14.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(secondaryAccent)
+            setPadding(0, (4 * density).toInt(), 0, (2 * density).toInt())
+        }
+
+        val tvHwidTip = TextView(context).apply {
+            text = "Al tocar WhatsApp o Tienda, tu HWID se copia automáticamente para agilizar la activación."
+            textSize = 11.5f
+            setTextColor(txtSecondary)
+        }
+
+        hwidCard.addView(tvHwidTitle)
+        hwidCard.addView(tvHwidValue)
+        hwidCard.addView(tvHwidTip)
+
+        root.addView(tvMsg)
+        root.addView(hwidCard)
+
+        fun copyHwidNow() {
+            try {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("HWID HC YONI", myHwid))
+                Toast.makeText(context, "HWID copiado: $myHwid", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+        }
+
+        val builder = MaterialAlertDialogBuilder(context)
+            .setTitle(title)
+            .setView(root)
+            .setPositiveButton("Renovar por WhatsApp") { _, _ ->
+                copyHwidNow()
+                try {
+                    val msg = URLEncoder.encode(
+                        "Hola! Quiero renovar/activar mi acceso en HC YONI.\nMi HWID es: $myHwid",
+                        "UTF-8"
+                    )
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/5493873063499?text=$msg"))
+                    )
+                } catch (_: Exception) {
+                    onFallbackWhatsApp?.invoke()
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+
+        if (storeUrl.startsWith("http", ignoreCase = true)) {
+            builder.setNeutralButton("Abrir Tienda") { _, _ ->
+                copyHwidNow()
+                showStoreDialog(context, storeUrl)
+            }
+        } else {
+            builder.setNeutralButton("Copiar HWID") { _, _ ->
+                copyHwidNow()
+            }
+        }
+
+        val dialog = builder.create()
+        dialog.show()
+        TvModeHelper.enhanceDialog(context, dialog)
     }
 
     private fun loadServerIconAsync(
@@ -231,7 +417,6 @@ object PanelUiHelper {
             val cacheDir = File(appContext.filesDir, "icon_cache").apply { mkdirs() }
             val diskFile = File(cacheDir, urlCacheKey(url))
 
-            // 1. Intentar leer desde caché en disco (funciona offline / sin saldo)
             if (diskFile.exists() && diskFile.length() in 64..2_097_152) {
                 try {
                     val diskBytes = diskFile.readBytes()
@@ -251,7 +436,6 @@ object PanelUiHelper {
                 }
             }
 
-            // 2. Descargar desde red (Wi-Fi o túnel VPN en 4G) y persistir en disco
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(url).openConnection() as HttpURLConnection).apply {
