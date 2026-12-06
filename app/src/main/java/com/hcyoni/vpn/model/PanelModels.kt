@@ -49,6 +49,7 @@ data class PanelServerItem(
     val useTls: Boolean = false,
     val sniHost: String = "",
     val payload: String = VpnConfig.DEFAULT_PAYLOAD,
+    val fallbackMethods: List<ServerMethodConfig> = emptyList(),
     val banner: String = "",
     val creatorTag: String = "",
     val forceHwidAuth: Boolean = false,
@@ -61,6 +62,8 @@ data class PanelServerItem(
     val udpgwPort: Int = 7300,
     val expiryDateMillis: Long = 0L
 ) {
+    fun totalMethodsCount(): Int = 1 + fallbackMethods.size
+
     fun effectiveCategory(): String {
         val explicit = category.trim()
         if (explicit.isNotEmpty()) return explicit
@@ -90,6 +93,7 @@ data class PanelServerItem(
             useTls = useTls,
             sniHost = sniHost,
             payload = payload,
+            fallbackMethods = fallbackMethods,
             configNote = banner,
             creatorTag = creatorTag.ifBlank { current.creatorTag },
             forceHwidAuth = forceHwidAuth,
@@ -99,6 +103,7 @@ data class PanelServerItem(
             privateKey = if (forceHwidAuth) "" else current.privateKey,
             lockPayload = lockPayload,
             lockServerAndProxy = lockServerAndProxy,
+            unlockProxy = false,
             lockCredentials = lockCreds,
             allowWifiShare = allowWifiShare,
             wifiShareEnabled = if (allowWifiShare) current.wifiShareEnabled else false,
@@ -255,9 +260,68 @@ data class PanelSyncResponse(
             val out = mutableListOf<PanelServerItem>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val sshHost = o.optString("sshHost", "").trim()
                 val name = o.optString("name", "").trim()
-                if (sshHost.isEmpty() || name.isEmpty()) continue
+                if (name.isEmpty()) continue
+
+                val defaultUdpgw = o.optInt("udpgwPort", 7300).coerceIn(1, 65535)
+                var sshHost = o.optString("sshHost", "").trim()
+                var sshPort = o.optInt("sshPort", 22).coerceIn(1, 65535)
+                var proxyHost = o.optString("proxyHost", "").trim()
+                var proxyPort = o.optInt("proxyPort", 80).coerceIn(1, 65535)
+                var useTls = o.optBoolean("useTls", false)
+                var sniHost = o.optString("sniHost", "").trim()
+                var payload = o.optString("payload", VpnConfig.DEFAULT_PAYLOAD)
+
+                val fallbacks = mutableListOf<ServerMethodConfig>()
+
+                // Soporta "methods": [ {Método1}, {Método2}... ] o "fallbackMethods": [ {Método2}... ]
+                val methodsArr = o.optJSONArray("methods")
+                if (methodsArr != null && methodsArr.length() > 0) {
+                    val parsedMethods = mutableListOf<ServerMethodConfig>()
+                    for (mIdx in 0 until methodsArr.length()) {
+                        val mObj = methodsArr.optJSONObject(mIdx) ?: continue
+                        ServerMethodConfig.fromJson(mObj, sshHost, defaultUdpgw)?.let {
+                            parsedMethods.add(it)
+                        }
+                    }
+                    if (parsedMethods.isNotEmpty()) {
+                        if (sshHost.isEmpty()) {
+                            val first = parsedMethods.first()
+                            sshHost = first.sshHost
+                            sshPort = first.sshPort
+                            proxyHost = first.proxyHost
+                            proxyPort = first.proxyPort
+                            useTls = first.useTls
+                            sniHost = first.sniHost
+                            payload = first.payload
+                            fallbacks.addAll(parsedMethods.drop(1))
+                        } else {
+                            for (m in parsedMethods) {
+                                val sameAsPrimary = m.sshHost == sshHost &&
+                                    m.sshPort == sshPort &&
+                                    m.proxyHost == proxyHost &&
+                                    m.proxyPort == proxyPort &&
+                                    m.useTls == useTls &&
+                                    m.sniHost == sniHost &&
+                                    m.payload == payload
+                                if (!sameAsPrimary) fallbacks.add(m)
+                            }
+                        }
+                    }
+                }
+
+                o.optJSONArray("fallbackMethods")?.let { fbArr ->
+                    for (fIdx in 0 until fbArr.length()) {
+                        val fObj = fbArr.optJSONObject(fIdx) ?: continue
+                        ServerMethodConfig.fromJson(fObj, sshHost, defaultUdpgw)?.let { fb ->
+                            if (fallbacks.none { it == fb }) {
+                                fallbacks.add(fb)
+                            }
+                        }
+                    }
+                }
+
+                if (sshHost.isEmpty()) continue
 
                 val rawIcon = o.optString("icon", "🚀").trim().ifBlank { "🚀" }
                 val explicitIconUrl = o.optString("iconUrl", "")
@@ -280,12 +344,13 @@ data class PanelSyncResponse(
                         icon = resolvedEmoji,
                         iconUrl = resolvedIconUrl,
                         sshHost = sshHost,
-                        sshPort = o.optInt("sshPort", 22).coerceIn(1, 65535),
-                        proxyHost = o.optString("proxyHost", "").trim(),
-                        proxyPort = o.optInt("proxyPort", 80).coerceIn(1, 65535),
-                        useTls = o.optBoolean("useTls", false),
-                        sniHost = o.optString("sniHost", "").trim(),
-                        payload = o.optString("payload", VpnConfig.DEFAULT_PAYLOAD),
+                        sshPort = sshPort,
+                        proxyHost = proxyHost,
+                        proxyPort = proxyPort,
+                        useTls = useTls,
+                        sniHost = sniHost,
+                        payload = payload,
+                        fallbackMethods = fallbacks,
                         banner = o.optString("banner", ""),
                         creatorTag = o.optString("creatorTag", "").trim(),
                         forceHwidAuth = o.optBoolean("forceHwidAuth", false),
@@ -295,7 +360,7 @@ data class PanelSyncResponse(
                         allowWifiShare = o.optBoolean("allowWifiShare", true),
                         mobileDataOnly = o.optBoolean("mobileDataOnly", false),
                         blockRoot = o.optBoolean("blockRoot", false),
-                        udpgwPort = o.optInt("udpgwPort", 7300).coerceIn(1, 65535),
+                        udpgwPort = defaultUdpgw,
                         expiryDateMillis = o.optLong("expiryDateMillis", 0L)
                     )
                 )
