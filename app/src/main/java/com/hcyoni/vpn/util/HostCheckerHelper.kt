@@ -10,10 +10,10 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -24,6 +24,7 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
@@ -46,6 +47,25 @@ object HostCheckerHelper {
         UNRESOLVED("Sin DNS / Inaccesible", "Sin DNS")
     }
 
+    enum class CopyExportMode {
+        ALL_SCANNED,
+        CDN_ONLY,
+        CLOUDFLARE_ONLY,
+        CLOUDFRONT_ONLY,
+        ACTIVE_ONLY,
+        CURRENT_FILTER,
+        ROTATE_FORMAT,
+        FULL_REPORT
+    }
+
+    data class GeneratedPayload(
+        val title: String,
+        val subtitle: String,
+        val payload: String,
+        val recommendedTls: Boolean,
+        val recommendedPort: Int
+    )
+
     data class HostCheckResult(
         val host: String,
         val portTested: Int,
@@ -59,6 +79,11 @@ object HostCheckerHelper {
         val httpsStatus: Int,
         val httpsStatusLine: String,
         val latencyMs: Long,
+        val openPorts: List<Int>,
+        val standardPortsText: String,
+        val countryInfo: String,
+        val companyInfo: String,
+        val compatibilityNote: String,
         val serverHeader: String,
         val viaHeader: String,
         val tlsInfo: String,
@@ -79,11 +104,25 @@ object HostCheckerHelper {
             httpsStatus > 0 && httpStatus > 0 -> "HTTPS $httpsStatus • HTTP $httpStatus"
             httpsStatus > 0 -> "HTTPS $httpsStatus"
             httpStatus > 0 -> "HTTP $httpStatus"
+            openPorts.isNotEmpty() -> "TCP abierto (${openPorts.joinToString(",")})"
             errorMessage.isNotBlank() -> errorMessage
             else -> "Sin respuesta"
         }
 
-        fun recommendedPort(): Int = if (httpsStatus > 0) 443 else if (httpStatus > 0) 80 else portTested
+        fun recommendedPort(): Int = when {
+            httpsStatus > 0 || 443 in openPorts -> 443
+            httpStatus > 0 || 80 in openPorts -> 80
+            openPorts.isNotEmpty() -> openPorts.first()
+            else -> portTested
+        }
+
+        fun portsSummaryText(): String {
+            return if (openPorts.isNotEmpty()) {
+                "Abiertos: ${openPorts.joinToString(", ")}  •  Estándar: $standardPortsText"
+            } else {
+                "Estándar: $standardPortsText"
+            }
+        }
     }
 
     private data class CidrBlock(
@@ -102,9 +141,17 @@ object HostCheckerHelper {
         val error: String = ""
     )
 
+    private data class GeoIpEntry(
+        val country: String,
+        val countryCode: String,
+        val isp: String,
+        val org: String
+    )
+
     private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
     private val URL_REGEX = Regex("(?i)(?:https?://|//)([a-z0-9.-]+\\.[a-z]{2,})(?::\\d+)?")
     private val HOST_TOKEN_REGEX = Regex("(?i)\\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9-]{1,63})+\\.[a-z]{2,12})\\b")
+    private val geoIpCache = ConcurrentHashMap<String, GeoIpEntry>()
 
     private val IGNORED_FILE_EXTENSIONS = setOf(
         "js", "mjs", "css", "map", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico",
@@ -133,6 +180,73 @@ object HostCheckerHelper {
         "www", "m", "mobile", "cdn", "static", "assets", "img", "images", "media",
         "api", "app", "portal", "auth", "login", "sso", "ws", "wss", "cloud",
         "files", "store", "tienda", "shop", "pagos", "recarga", "ayuda", "blog"
+    )
+
+    private val POP_COUNTRY_MAP = mapOf(
+        "EZE" to "🇦🇷 Argentina (EZE)",
+        "COR" to "🇦🇷 Argentina (COR)",
+        "GRU" to "🇧🇷 Brasil (GRU)",
+        "GIG" to "🇧🇷 Brasil (GIG)",
+        "FOR" to "🇧🇷 Brasil (FOR)",
+        "CWB" to "🇧🇷 Brasil (CWB)",
+        "POA" to "🇧🇷 Brasil (POA)",
+        "SCL" to "🇨🇱 Chile (SCL)",
+        "BOG" to "🇨🇴 Colombia (BOG)",
+        "MDE" to "🇨🇴 Colombia (MDE)",
+        "LIM" to "🇵🇪 Perú (LIM)",
+        "MEX" to "🇲🇽 México (MEX)",
+        "QRO" to "🇲🇽 México (QRO)",
+        "GDL" to "🇲🇽 México (GDL)",
+        "UIO" to "🇪🇨 Ecuador (UIO)",
+        "GYE" to "🇪🇨 Ecuador (GYE)",
+        "ASU" to "🇵🇾 Paraguay (ASU)",
+        "MVD" to "🇺🇾 Uruguay (MVD)",
+        "VVI" to "🇧🇴 Bolivia (VVI)",
+        "CCS" to "🇻🇪 Venezuela (CCS)",
+        "PTY" to "🇵🇦 Panamá (PTY)",
+        "MAD" to "🇪🇸 España (MAD)",
+        "BCN" to "🇪🇸 España (BCN)",
+        "MIA" to "🇺🇸 EE.UU. (MIA)",
+        "IAD" to "🇺🇸 EE.UU. (IAD)",
+        "EWR" to "🇺🇸 EE.UU. (EWR)",
+        "DFW" to "🇺🇸 EE.UU. (DFW)",
+        "ATL" to "🇺🇸 EE.UU. (ATL)",
+        "ORD" to "🇺🇸 EE.UU. (ORD)",
+        "LAX" to "🇺🇸 EE.UU. (LAX)",
+        "SJC" to "🇺🇸 EE.UU. (SJC)",
+        "SEA" to "🇺🇸 EE.UU. (SEA)",
+        "YYZ" to "🇨🇦 Canadá (YYZ)",
+        "LHR" to "🇬🇧 Reino Unido (LHR)",
+        "FRA" to "🇩🇪 Alemania (FRA)",
+        "CDG" to "🇫🇷 Francia (CDG)",
+        "AMS" to "🇳🇱 Países Bajos (AMS)"
+    )
+
+    private val TLD_COUNTRY_MAP = mapOf(
+        "ar" to "🇦🇷 Argentina",
+        "br" to "🇧🇷 Brasil",
+        "mx" to "🇲🇽 México",
+        "co" to "🇨🇴 Colombia",
+        "pe" to "🇵🇪 Perú",
+        "cl" to "🇨🇱 Chile",
+        "py" to "🇵🇾 Paraguay",
+        "uy" to "🇺🇾 Uruguay",
+        "bo" to "🇧🇴 Bolivia",
+        "ec" to "🇪🇨 Ecuador",
+        "ve" to "🇻🇪 Venezuela",
+        "pa" to "🇵🇦 Panamá",
+        "cr" to "🇨🇷 Costa Rica",
+        "gt" to "🇬🇹 Guatemala",
+        "sv" to "🇸🇻 El Salvador",
+        "hn" to "🇭🇳 Honduras",
+        "ni" to "🇳🇮 Nicaragua",
+        "do" to "🇩🇴 Rep. Dominicana",
+        "es" to "🇪🇸 España",
+        "us" to "🇺🇸 Estados Unidos",
+        "uk" to "🇬🇧 Reino Unido",
+        "de" to "🇩🇪 Alemania",
+        "fr" to "🇫🇷 Francia",
+        "ca" to "🇨🇦 Canadá"
     )
 
     private val KNOWN_CDN_CIDRS: List<CidrBlock> by lazy { buildKnownCidrBlocks() }
@@ -291,6 +405,8 @@ object HostCheckerHelper {
         val cidrMatch = detectProviderByIps(resolvedIps)
 
         if (resolvedIps.isEmpty() && !useProxy) {
+            val inferredCountry = inferCountryFromTld(host) ?: "Global / Desconocido"
+            val inferredCompany = inferBrandOrCarrier(host, reverseDns, null, cidrMatch ?: CdnProvider.UNRESOLVED)
             return@withContext HostCheckResult(
                 host = host,
                 portTested = customPort ?: 443,
@@ -304,6 +420,11 @@ object HostCheckerHelper {
                 httpsStatus = 0,
                 httpsStatusLine = "",
                 latencyMs = -1L,
+                openPorts = emptyList(),
+                standardPortsText = "80, 443",
+                countryInfo = inferredCountry,
+                companyInfo = inferredCompany,
+                compatibilityNote = "Sin resolución DNS en tu red actual",
                 serverHeader = "",
                 viaHeader = "",
                 tlsInfo = "",
@@ -315,6 +436,12 @@ object HostCheckerHelper {
 
         coroutineScope {
             val probeTargetIp = primaryIp.ifBlank { host }
+
+            val geoDeferred = if (primaryIp.isNotBlank()) {
+                async { lookupGeoIpCached(primaryIp) }
+            } else {
+                null
+            }
 
             val httpDeferred = if (customPort == null || customPort == 80 || customPort !in setOf(443, 8443)) {
                 val p = if (customPort != null && customPort != 443) customPort else 80
@@ -336,8 +463,27 @@ object HostCheckerHelper {
                 null
             }
 
+            val portsToCheck = buildList {
+                if (customPort != null) add(customPort)
+                addAll(listOf(80, 443, 8080, 8443))
+                if (cidrMatch == CdnProvider.CLOUDFLARE) {
+                    addAll(listOf(2052, 2082, 2083, 2087))
+                }
+            }.distinct()
+
+            val extraPortsDeferred = if (!useProxy && probeTargetIp.isNotBlank()) {
+                async { probeOpenPorts(probeTargetIp, portsToCheck) }
+            } else {
+                null
+            }
+
             val httpRes = httpDeferred?.await() ?: ProbeOutcome()
             val httpsRes = httpsDeferred?.await() ?: ProbeOutcome()
+            val geoData = geoDeferred?.await()
+            val probedPorts = extraPortsDeferred?.await().orEmpty().toMutableSet()
+
+            if (httpRes.statusCode > 0) probedPorts.add(if (customPort != null && customPort != 443) customPort else 80)
+            if (httpsRes.statusCode > 0) probedPorts.add(if (customPort == 8443) 8443 else 443)
 
             val mergedHeaders = LinkedHashMap<String, List<String>>()
             httpRes.headers.forEach { (k, v) -> mergedHeaders[k] = v }
@@ -354,12 +500,20 @@ object HostCheckerHelper {
                 cidrProvider = cidrMatch
             )
 
+            val openPortsSorted = probedPorts.sorted()
+            val standardPorts = standardPortsForProvider(detectedProvider)
+
+            val popCode = extractEdgePopCode(mergedHeaders, reverseDns)
+            val countryText = buildCountrySummary(host, popCode, geoData)
+            val companyText = inferBrandOrCarrier(host, reverseDns, geoData, detectedProvider)
+            val compatNote = buildCompatibilityAdvice(host, detectedProvider, openPortsSorted, httpRes.statusCode, httpsRes.statusCode)
+
             val serverHeader = mergedHeaders["server"]?.firstOrNull().orEmpty()
             val viaHeader = mergedHeaders["via"]?.firstOrNull().orEmpty()
             val bestLatency = listOf(httpsRes.latencyMs, httpRes.latencyMs)
                 .filter { it > 0L }
                 .minOrNull() ?: -1L
-            val reachable = httpRes.statusCode > 0 || httpsRes.statusCode > 0
+            val reachable = httpRes.statusCode > 0 || httpsRes.statusCode > 0 || openPortsSorted.isNotEmpty()
 
             val previewLines = buildList {
                 mergedHeaders["server"]?.firstOrNull()?.let { add("Server: $it") }
@@ -391,6 +545,11 @@ object HostCheckerHelper {
                 httpsStatus = httpsRes.statusCode,
                 httpsStatusLine = httpsRes.statusLine,
                 latencyMs = bestLatency,
+                openPorts = openPortsSorted,
+                standardPortsText = standardPorts,
+                countryInfo = countryText,
+                companyInfo = companyText,
+                compatibilityNote = compatNote,
                 serverHeader = serverHeader,
                 viaHeader = viaHeader,
                 tlsInfo = httpsRes.tlsInfo,
@@ -401,13 +560,367 @@ object HostCheckerHelper {
         }
     }
 
+    fun buildPayloadsForHost(res: HostCheckResult): List<GeneratedPayload> {
+        val h = res.host
+        val has443 = 443 in res.openPorts || res.httpsStatus > 0
+        val has80 = 80 in res.openPorts || res.httpStatus > 0
+
+        val list = mutableListOf<GeneratedPayload>()
+
+        when (res.cdnProvider) {
+            CdnProvider.CLOUDFLARE -> {
+                list.add(
+                    GeneratedPayload(
+                        title = "1. Cloudflare WebSocket Directo (80 / 8080)",
+                        subtitle = "Ideal para VPS detrás de Cloudflare con puerto 80/8080",
+                        payload = "GET / HTTP/1.1[crlf]Host: $h[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = if (has80) 80 else 8080
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "2. Cloudflare SSL/TLS + WebSocket (443)",
+                        subtitle = "Activa SSL/TLS con SNI '$h' y conecta por puerto 443",
+                        payload = "GET wss://$h/ HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = true,
+                        recommendedPort = 443
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "3. Bug Host + Split (Cloudflare CDN)",
+                        subtitle = "Inyecta primero el host '$h' y luego abre WebSocket hacia tu VPS",
+                        payload = "GET / HTTP/1.1[crlf]Host: $h[crlf][crlf][split]GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = 80
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "4. Proxy + Delay Split Anti-Bloqueo",
+                        subtitle = "Divide la cabecera con pausa de 200ms para operadoras estrictas",
+                        payload = "GET / HTTP/1.1[crlf]Host: $h[crlf]User-Agent: [ua][crlf]Connection: Keep-Alive[crlf][crlf][delay_split]GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = 80
+                    )
+                )
+            }
+
+            CdnProvider.CLOUDFRONT -> {
+                list.add(
+                    GeneratedPayload(
+                        title = "1. CloudFront WebSocket (Puerto 80)",
+                        subtitle = "Usa tu distribución CloudFront como Proxy HTTP en puerto 80",
+                        payload = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = 80
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "2. CloudFront Bug Host + Delay Split",
+                        subtitle = "Recomendado para operadoras sin recarga (conecta '$h' + split)",
+                        payload = "GET / HTTP/1.1[crlf]Host: $h[crlf]Connection: Keep-Alive[crlf][crlf][delay_split]GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = 80
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "3. CloudFront SSL/TLS + WebSocket (443)",
+                        subtitle = "Usa '$h' como SNI TLS y túnel WebSocket sobre 443",
+                        payload = "GET wss://[host]/ HTTP/1.1[crlf]Host: $h[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = true,
+                        recommendedPort = 443
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "4. CloudFront GET + CONNECT Híbrido",
+                        subtitle = "Alternativa clásica cuando HTTP WS directo devuelve 403/502",
+                        payload = "GET / HTTP/1.1[crlf]Host: $h[crlf][crlf][split]CONNECT [host_port] HTTP/1.1[crlf]Host: $h[crlf]Connection: Keep-Alive[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = 80
+                    )
+                )
+            }
+
+            else -> {
+                list.add(
+                    GeneratedPayload(
+                        title = "1. WebSocket Directo (Host: $h)",
+                        subtitle = "Estructura estándar WebSocket limpia",
+                        payload = "GET / HTTP/1.1[crlf]Host: $h[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = has443 && !has80,
+                        recommendedPort = res.recommendedPort()
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "2. Directo + Split + WebSocket",
+                        subtitle = "Cabecera doble con división instantánea para evadir filtros",
+                        payload = "GET / HTTP/1.1[crlf]Host: $h[crlf][crlf][split]GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = 80
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "3. SSL/TLS + SNI ('$h')",
+                        subtitle = "Recomendado si el host responde por HTTPS (puerto 443)",
+                        payload = "GET wss://[host]/ HTTP/1.1[crlf]Host: $h[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+                        recommendedTls = true,
+                        recommendedPort = 443
+                    )
+                )
+                list.add(
+                    GeneratedPayload(
+                        title = "4. Proxy CONNECT Clásico",
+                        subtitle = "Para usar junto a Proxy HTTP puerto 80 / 8080",
+                        payload = "CONNECT [host_port] HTTP/1.1[crlf]Host: $h[crlf]Proxy-Connection: Keep-Alive[crlf][crlf]",
+                        recommendedTls = false,
+                        recommendedPort = if (8080 in res.openPorts) 8080 else 80
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun formatCopyExport(
+        allResults: List<HostCheckResult>,
+        visibleResults: List<HostCheckResult>,
+        mode: CopyExportMode
+    ): Pair<String, Int> {
+        val selected: List<HostCheckResult> = when (mode) {
+            CopyExportMode.ALL_SCANNED -> allResults
+            CopyExportMode.CDN_ONLY -> allResults.filter { it.isCdnMatch }
+            CopyExportMode.CLOUDFLARE_ONLY -> allResults.filter { it.cdnProvider == CdnProvider.CLOUDFLARE }
+            CopyExportMode.CLOUDFRONT_ONLY -> allResults.filter { it.cdnProvider == CdnProvider.CLOUDFRONT }
+            CopyExportMode.ACTIVE_ONLY -> allResults.filter { it.isReachable }
+            CopyExportMode.CURRENT_FILTER -> visibleResults
+            CopyExportMode.ROTATE_FORMAT -> visibleResults.ifEmpty { allResults }
+            CopyExportMode.FULL_REPORT -> visibleResults.ifEmpty { allResults }
+        }
+
+        if (selected.isEmpty()) return "" to 0
+
+        val text = when (mode) {
+            CopyExportMode.ROTATE_FORMAT -> {
+                val hosts = selected.map { it.host }.distinct()
+                "[rotate=${hosts.joinToString(";")}]"
+            }
+            CopyExportMode.FULL_REPORT -> {
+                selected.joinToString("\n\n") { res ->
+                    buildString {
+                        append("Host: ${res.host}\n")
+                        append("CDN: ${res.cdnProvider.displayName} (${res.cdnReason})\n")
+                        append("País/Nodo: ${res.countryInfo}\n")
+                        append("Compañía/Red: ${res.companyInfo}\n")
+                        append("Puertos: ${res.portsSummaryText()}\n")
+                        append("Estado: ${res.bestStatusText()}")
+                        if (res.latencyMs > 0L) append(" (${res.latencyMs} ms)")
+                        if (res.primaryIp.isNotBlank()) append("\nIP: ${res.primaryIp}")
+                    }
+                }
+            }
+            else -> selected.map { it.host }.distinct().joinToString("\n")
+        }
+        return text to selected.size
+    }
+
+    private suspend fun probeOpenPorts(ipOrHost: String, ports: List<Int>): List<Int> = coroutineScope {
+        val sem = Semaphore(8)
+        ports.map { port ->
+            async {
+                sem.withPermit {
+                    val sock = Socket(Proxy.NO_PROXY)
+                    try {
+                        sock.tcpNoDelay = true
+                        sock.connect(InetSocketAddress(ipOrHost, port), 1_600)
+                        port
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        try {
+                            sock.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
+    private fun lookupGeoIpCached(ip: String): GeoIpEntry? {
+        geoIpCache[ip]?.let { return it }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://ip-api.com/json/$ip?fields=status,country,countryCode,isp,org").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1_600
+                readTimeout = 1_800
+                setRequestProperty("User-Agent", UA)
+            }
+            if (conn.responseCode !in 200..299) return null
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            val obj = JSONObject(raw)
+            if (obj.optString("status") != "success") return null
+            GeoIpEntry(
+                country = obj.optString("country", "").trim(),
+                countryCode = obj.optString("countryCode", "").trim().uppercase(Locale.US),
+                isp = obj.optString("isp", "").trim(),
+                org = obj.optString("org", "").trim()
+            ).also {
+                if (geoIpCache.size > 150) geoIpCache.clear()
+                geoIpCache[ip] = it
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun extractEdgePopCode(headers: Map<String, List<String>>, reverseDns: String): String {
+        headers["cf-ray"]?.firstOrNull()?.let { ray ->
+            val pop = ray.substringAfterLast('-', "").trim().uppercase(Locale.US)
+            if (pop.length == 3 && pop.all { it in 'A'..'Z' }) return pop
+        }
+        headers["x-amz-cf-pop"]?.firstOrNull()?.let { popHdr ->
+            val pop = popHdr.take(3).uppercase(Locale.US)
+            if (pop.length == 3 && pop.all { it in 'A'..'Z' }) return pop
+        }
+        Regex("\\.([a-z]{3})\\d+\\.r\\.cloudfront\\.net", RegexOption.IGNORE_CASE)
+            .find(reverseDns)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.uppercase(Locale.US)
+            ?.let { return it }
+        return ""
+    }
+
+    private fun inferCountryFromTld(host: String): String? {
+        if (isIpLiteral(host)) return null
+        val tld = host.substringAfterLast('.').lowercase(Locale.US)
+        return TLD_COUNTRY_MAP[tld]
+    }
+
+    private fun countryFlagEmoji(countryCode: String): String {
+        if (countryCode.length != 2) return "🌐"
+        val c1 = Character.codePointAt(countryCode, 0) - 'A'.code + 0x1F1E6
+        val c2 = Character.codePointAt(countryCode, 1) - 'A'.code + 0x1F1E6
+        return String(Character.toChars(c1)) + String(Character.toChars(c2))
+    }
+
+    private fun buildCountrySummary(host: String, popCode: String, geo: GeoIpEntry?): String {
+        val parts = mutableListOf<String>()
+        inferCountryFromTld(host)?.let { parts.add("Dominio: $it") }
+        if (popCode.isNotEmpty()) {
+            val mappedPop = POP_COUNTRY_MAP[popCode] ?: "Nodo $popCode"
+            parts.add("Edge: $mappedPop")
+        }
+        if (geo != null && geo.country.isNotEmpty()) {
+            val flag = countryFlagEmoji(geo.countryCode)
+            val geoStr = "$flag ${geo.country}"
+            if (parts.none { it.contains(geo.country, ignoreCase = true) }) {
+                parts.add("IP: $geoStr")
+            }
+        }
+        return if (parts.isEmpty()) "🌐 Global / Anycast (multipaís)" else parts.joinToString(" • ")
+    }
+
+    private fun inferBrandOrCarrier(
+        host: String,
+        reverseDns: String,
+        geo: GeoIpEntry?,
+        provider: CdnProvider
+    ): String {
+        val text = "$host $reverseDns ${geo?.isp.orEmpty()} ${geo?.org.orEmpty()}".lowercase(Locale.US)
+        val carrierOrSite = when {
+            text.contains("personal.com") || text.contains("telecom.com.ar") || text.contains("fibertel") || text.contains("flow.com") ->
+                "Personal / Telecom (Argentina)"
+            text.contains("claro") -> "Claro / América Móvil"
+            text.contains("movistar") || text.contains("telefonica") -> "Movistar / Telefónica"
+            text.contains("tuenti") -> "Tuenti"
+            text.contains("telcel") -> "Telcel (México)"
+            text.contains("entel") -> "Entel"
+            text.contains("tigo") -> "Tigo"
+            text.contains("wom") -> "WOM"
+            text.contains("bitel") -> "Bitel (Perú)"
+            text.contains("vivo.com.br") -> "Vivo (Brasil)"
+            text.contains("tim.com.br") || text.contains("timbrasil") -> "TIM (Brasil)"
+            text.contains("antel") -> "Antel (Uruguay)"
+            text.contains("digitel") -> "Digitel (Venezuela)"
+            text.contains("operamini") || text.contains("opera.com") -> "Opera / Opera Mini"
+            text.contains("whatsapp") || text.contains("fbcdn") || text.contains("facebook") || text.contains("instagram") ->
+                "Meta (WhatsApp / FB / IG)"
+            text.contains("tiktok") || text.contains("byteoversea") || text.contains("bytedance") ->
+                "TikTok / ByteDance"
+            text.contains("mercadolibre") || text.contains("mercadopago") -> "Mercado Libre / Pago"
+            text.contains("netflix") || text.contains("nflx") -> "Netflix"
+            text.contains("spotify") -> "Spotify"
+            text.contains("youtube") || text.contains("googlevideo") -> "YouTube / Google"
+            else -> ""
+        }
+
+        val networkOrg = geo?.isp?.ifBlank { geo.org }.orEmpty()
+        return buildList {
+            if (carrierOrSite.isNotEmpty()) add("Empresa/App: $carrierOrSite")
+            if (provider != CdnProvider.DIRECT && provider != CdnProvider.UNRESOLVED) {
+                add("CDN: ${provider.displayName}")
+            }
+            if (networkOrg.isNotEmpty() && !networkOrg.equals(provider.displayName, ignoreCase = true)) {
+                add("Red IP: $networkOrg")
+            }
+        }.joinToString(" • ").ifBlank { "Servidor / Red directa" }
+    }
+
+    private fun standardPortsForProvider(provider: CdnProvider): String {
+        return when (provider) {
+            CdnProvider.CLOUDFLARE -> "80, 443, 8080, 8443, 2052, 2082, 2083, 2086, 2087, 2095, 2096"
+            CdnProvider.CLOUDFRONT -> "80, 443"
+            CdnProvider.FASTLY, CdnProvider.AKAMAI, CdnProvider.GOOGLE, CdnProvider.AZURE, CdnProvider.BUNNY -> "80, 443"
+            CdnProvider.DIRECT, CdnProvider.UNRESOLVED -> "80, 443, 8080, 8443"
+        }
+    }
+
+    private fun buildCompatibilityAdvice(
+        host: String,
+        provider: CdnProvider,
+        openPorts: List<Int>,
+        httpCode: Int,
+        httpsCode: Int
+    ): String {
+        val portsTxt = if (openPorts.isNotEmpty()) openPorts.joinToString("/") else "sin puertos web"
+        return when (provider) {
+            CdnProvider.CLOUDFLARE ->
+                "Apto como Host/SNI Cloudflare (puertos $portsTxt). Funciona en operadoras compatibles con método Cloudflare (WS 80 / TLS 443)."
+            CdnProvider.CLOUDFRONT ->
+                "Apto como Host/Proxy CloudFront (puertos $portsTxt). Ideal para métodos CloudFront (WS/Split 80 o TLS 443) en operadoras que lo admitan."
+            CdnProvider.FASTLY, CdnProvider.AKAMAI, CdnProvider.GOOGLE, CdnProvider.AZURE, CdnProvider.BUNNY ->
+                "CDN ${provider.displayName} activa ($portsTxt). Prueba como SNI en puerto 443 o Split HTTP."
+            CdnProvider.DIRECT ->
+                if (httpCode > 0 || httpsCode > 0) {
+                    "Servidor directo sin CDN ($portsTxt). Útil como SNI directo si el dominio '$host' tiene acceso libre en tu chip."
+                } else {
+                    "Host sin CDN web visible; verifica conectividad con proxy o en modo datos."
+                }
+            CdnProvider.UNRESOLVED ->
+                "No resolvió DNS en esta red."
+        }
+    }
+
     private fun probeHttpDirect(hostHeader: String, connectHost: String, port: Int): ProbeOutcome {
         val sock = Socket(Proxy.NO_PROXY)
         return try {
             sock.tcpNoDelay = true
-            sock.soTimeout = 3_200
+            sock.soTimeout = 3_000
             val t0 = System.nanoTime()
-            sock.connect(InetSocketAddress(connectHost, port), 3_000)
+            sock.connect(InetSocketAddress(connectHost, port), 2_800)
             val rttMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
 
             val req = "GET / HTTP/1.1\r\n" +
@@ -443,7 +956,7 @@ object HostCheckerHelper {
         return try {
             raw.tcpNoDelay = true
             val t0 = System.nanoTime()
-            raw.connect(InetSocketAddress(connectHost, port), 3_200)
+            raw.connect(InetSocketAddress(connectHost, port), 3_000)
             val tcpMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
 
             val factory = createTrustAllSslSocketFactory()
@@ -456,7 +969,7 @@ object HostCheckerHelper {
                 } catch (_: Exception) {
                 }
             }
-            sslSock.soTimeout = 3_500
+            sslSock.soTimeout = 3_200
             sslSock.startHandshake()
 
             val certHosts = extractCertHosts(sslSock)
