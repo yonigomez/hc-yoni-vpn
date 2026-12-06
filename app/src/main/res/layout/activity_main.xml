@@ -63,7 +63,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:letterSpacing="0.03"
-                        android:text="TÚNEL SSH • PAYLOAD • JUEGOS 7300"
+                        android:text="TÚNEL SSH • FAILOVER • JUEGOS 7300"
                         android:textColor="@color/accent_cyan"
                         android:textSize="10.5sp"
                         android:textStyle="bold" />
@@ -181,6 +181,30 @@
                     android:textSize="11.5sp"
                     android:textStyle="bold"
                     android:visibility="gone" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSmartRenew"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="6dp"
+                    android:focusable="true"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Renovar Acceso / Activar HWID (1 toque)"
+                    android:textColor="@color/accent_amber"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    android:visibility="gone"
+                    app:backgroundTint="#26FFB800"
+                    app:cornerRadius="11dp"
+                    app:icon="@drawable/ic_store"
+                    app:iconGravity="textStart"
+                    app:iconPadding="6dp"
+                    app:iconSize="15dp"
+                    app:iconTint="@color/accent_amber"
+                    app:strokeColor="@color/accent_amber"
+                    app:strokeWidth="1.2dp" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -495,6 +519,24 @@
                     app:backgroundTint="#A6081020"
                     app:cornerRadius="14dp"
                     app:icon="@drawable/ic_bell"
+                    app:iconGravity="start"
+                    app:iconPadding="12dp"
+                    app:iconTint="@color/accent_cyan"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDrawerHostChecker"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:focusable="true"
+                    android:gravity="start|center_vertical"
+                    android:text="Buscador de Host / CDN"
+                    android:textColor="@color/accent_cyan"
+                    app:backgroundTint="#A6081020"
+                    app:cornerRadius="14dp"
+                    app:icon="@drawable/ic_browser"
                     app:iconGravity="start"
                     app:iconPadding="12dp"
                     app:iconTint="@color/accent_cyan"
