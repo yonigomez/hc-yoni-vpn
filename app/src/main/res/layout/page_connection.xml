@@ -69,7 +69,7 @@
                 app:strokeWidth="1.2dp" />
         </LinearLayout>
 
-        <!-- Lista de Servidores del Panel con Categorías y Máx. 3 visibles -->
+        <!-- Lista de Servidores del Panel con Categorías, Ping y Máx. 3 visibles -->
         <LinearLayout
             android:id="@+id/cardPanelServers"
             android:layout_width="match_parent"
@@ -107,7 +107,6 @@
                     android:textSize="11.5sp"
                     android:textStyle="bold" />
 
-                <!-- Botón Actualizar animable -->
                 <LinearLayout
                     android:id="@+id/btnRefreshPanelServers"
                     android:layout_width="wrap_content"
@@ -149,12 +148,12 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
-            <!-- Categorías horizontales (Todos, Navegación, Juegos, etc.) -->
+            <!-- Categorías horizontales -->
             <HorizontalScrollView
                 android:id="@+id/hsvServerCategories"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
+                android:layout_marginBottom="8dp"
                 android:scrollbars="none">
 
                 <LinearLayout
@@ -163,6 +162,58 @@
                     android:layout_height="wrap_content"
                     android:orientation="horizontal" />
             </HorizontalScrollView>
+
+            <!-- Barra rápida de Ping y Auto-Selección -->
+            <LinearLayout
+                android:id="@+id/rowPanelPingActions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnMeasurePing"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:focusable="true"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Medir Ping"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp"
+                    app:icon="@drawable/ic_bolt"
+                    app:iconGravity="textStart"
+                    app:iconPadding="4dp"
+                    app:iconSize="15dp"
+                    app:iconTint="@color/accent_cyan"
+                    app:strokeColor="@color/stroke_subtle" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnFastestServer"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_weight="1.15"
+                    android:focusable="true"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Elegir más rápido"
+                    android:textColor="@color/accent_green"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp"
+                    app:icon="@drawable/ic_cloud_server"
+                    app:iconGravity="textStart"
+                    app:iconPadding="4dp"
+                    app:iconSize="15dp"
+                    app:iconTint="@color/accent_green"
+                    app:strokeColor="@color/stroke_subtle" />
+            </LinearLayout>
 
             <!-- Contenedor deslizable limitado a 3 tarjetas visibles -->
             <ScrollView
@@ -502,6 +553,7 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
                 android:orientation="horizontal">
 
                 <com.google.android.material.textfield.TextInputLayout
@@ -550,6 +602,26 @@
                         android:textSize="14sp" />
                 </com.google.android.material.textfield.TextInputLayout>
             </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOpenHostChecker"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:focusable="true"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Buscador Pro de Host / CDN (CF / CFront)"
+                android:textColor="@color/accent_cyan"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                app:cornerRadius="12dp"
+                app:icon="@drawable/ic_browser"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="16dp"
+                app:iconTint="@color/accent_cyan"
+                app:strokeColor="@color/stroke_subtle" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
