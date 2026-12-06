@@ -225,7 +225,8 @@ class HcYoniVpnService : VpnService() {
         if (backgroundPanelSyncJob?.isActive == true) return
         backgroundPanelSyncJob = serviceScope.launch {
             while (isActive && shouldRun) {
-                delay(12_000L)
+                // Cada 2 minutos en 2º plano: ahorra batería y no compite con descargas/videos
+                delay(120_000L)
                 if (!shouldRun) break
                 if (VpnStateBus.state.value != VpnState.CONNECTED) continue
                 if (VpnStateBus.isUiVisible(this@HcYoniVpnService)) continue
@@ -421,8 +422,8 @@ class HcYoniVpnService : VpnService() {
             try {
                 socket.tcpNoDelay = true
                 socket.trafficClass = 0x10
-                socket.sendBufferSize = 131_072
-                socket.receiveBufferSize = 262_144
+                socket.sendBufferSize = 262_144
+                socket.receiveBufferSize = 524_288
             } catch (_: Exception) {
             }
             try {
@@ -654,12 +655,14 @@ class HcYoniVpnService : VpnService() {
                 val uiVisible = VpnStateBus.isUiVisible(this@HcYoniVpnService)
                 val tx = socks.txBytes.get()
                 val rx = socks.rxBytes.get()
-                val txRate = (tx - lastTx).coerceAtLeast(0L)
-                val rxRate = (rx - lastRx).coerceAtLeast(0L)
+                val stepMs = if (uiVisible) 1_000L else 2_000L
+                val txRate = ((tx - lastTx) * 1_000L / stepMs).coerceAtLeast(0L)
+                val rxRate = ((rx - lastRx) * 1_000L / stepMs).coerceAtLeast(0L)
                 lastTx = tx
                 lastRx = rx
 
-                val shouldBroadcast = uiVisible || (tick % 10 == 0)
+                // Cuando la app está cerrada evita despertar IPC/disco innecesariamente cada 10s
+                val shouldBroadcast = uiVisible || (tick % 15 == 0)
                 VpnStateBus.updateStats(
                     TrafficStats(
                         txBytes = tx,
@@ -671,7 +674,12 @@ class HcYoniVpnService : VpnService() {
                     persistAndBroadcast = shouldBroadcast
                 )
 
-                if (uiVisible || (tick % 2 == 0)) {
+                val shouldUpdateNotif = if (uiVisible) {
+                    tick % 2 == 0
+                } else {
+                    (txRate + rxRate > 0L && tick % 5 == 0) || (tick % 15 == 0)
+                }
+                if (shouldUpdateNotif) {
                     val elapsedSec = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
                     val hrs = elapsedSec / 3600L
                     val mins = (elapsedSec % 3600L) / 60L
@@ -686,7 +694,7 @@ class HcYoniVpnService : VpnService() {
                         )
                     )
                 }
-                delay(1_000)
+                delay(stepMs)
             }
         }
     }
