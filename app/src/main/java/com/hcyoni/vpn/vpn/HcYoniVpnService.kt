@@ -136,10 +136,10 @@ class HcYoniVpnService : VpnService() {
         val config = intentConfig ?: ConfigStore.loadConfig(this)
 
         if (intent?.action == ACTION_RECONNECT_TUN || intent?.action == ACTION_SWITCH_SERVER) {
-            val validationError = validateSecurityConstraints(config)
-            if (validationError != null) {
-                VpnStateBus.log("Seguridad", validationError, LogLevel.ERROR)
-                stopWithError(validationError)
+            val validation = validateSecurityConstraints(config)
+            if (validation != null) {
+                VpnStateBus.log("Seguridad", validation.first, LogLevel.ERROR)
+                stopWithError(validation.first, validation.second)
                 return START_NOT_STICKY
             }
 
@@ -167,10 +167,10 @@ class HcYoniVpnService : VpnService() {
             return START_STICKY
         }
 
-        val validationError = validateSecurityConstraints(config)
-        if (validationError != null) {
-            VpnStateBus.log("Seguridad", validationError, LogLevel.ERROR)
-            stopWithError(validationError)
+        val validation = validateSecurityConstraints(config)
+        if (validation != null) {
+            VpnStateBus.log("Seguridad", validation.first, LogLevel.ERROR)
+            stopWithError(validation.first, validation.second)
             return START_NOT_STICKY
         }
 
@@ -213,7 +213,7 @@ class HcYoniVpnService : VpnService() {
         unregisterNetworkTracking()
         teardownPipeline()
         releaseLocks()
-        if (VpnStateBus.state.value != VpnState.ERROR) {
+        if (!VpnStateBus.state.value.isErrorState()) {
             VpnStateBus.resetStats()
             VpnStateBus.updateState(VpnState.DISCONNECTED, "Desconectado")
         }
@@ -225,7 +225,6 @@ class HcYoniVpnService : VpnService() {
         if (backgroundPanelSyncJob?.isActive == true) return
         backgroundPanelSyncJob = serviceScope.launch {
             while (isActive && shouldRun) {
-                // Cada 2 minutos en 2º plano: ahorra batería y no compite con descargas/videos
                 delay(120_000L)
                 if (!shouldRun) break
                 if (VpnStateBus.state.value != VpnState.CONNECTED) continue
@@ -258,6 +257,9 @@ class HcYoniVpnService : VpnService() {
     }
 
     private fun buildConfigFingerprint(config: VpnConfig): String {
+        val fbFp = config.fallbackMethods.joinToString(",") {
+            "${it.sshHost}:${it.sshPort}:${it.proxyHost}:${it.proxyPort}:${it.useTls}:${it.sniHost}:${it.payload.hashCode()}:${it.udpgwPort}"
+        }
         return listOf(
             config.usePanelMode,
             config.selectedPanelServerId,
@@ -269,6 +271,7 @@ class HcYoniVpnService : VpnService() {
             config.sniHost,
             config.username,
             config.payload.hashCode(),
+            fbFp,
             config.udpgwPort,
             config.forceHwidAuth,
             config.mobileDataOnly,
@@ -283,6 +286,16 @@ class HcYoniVpnService : VpnService() {
         } else {
             "${config.sshHost}:${config.sshPort}"
         }
+    }
+
+    private fun findSshAuthException(t: Throwable?): SshAuthException? {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth++ < 10) {
+            if (cur is SshAuthException) return cur
+            cur = cur.cause
+        }
+        return null
     }
 
     private fun sanitizeTunnelError(config: VpnConfig, t: Throwable): String {
@@ -310,25 +323,25 @@ class HcYoniVpnService : VpnService() {
         }
     }
 
-    private fun validateSecurityConstraints(config: VpnConfig): String? {
+    private fun validateSecurityConstraints(config: VpnConfig): Pair<String, VpnState>? {
         if (config.sshHost.isBlank()) {
-            return "Configura o elige un servidor primero"
+            return "Configura o elige un servidor primero" to VpnState.ERROR
         }
         if (config.expiryDateMillis > 0L && System.currentTimeMillis() > config.expiryDateMillis) {
             val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-            return "Cuenta/servidor vencido el ${fmt.format(Date(config.expiryDateMillis))}. ¡Es hora de renovar!"
+            return ("Cuenta/servidor vencido el ${fmt.format(Date(config.expiryDateMillis))}. ¡Es hora de renovar!") to VpnState.AUTH_ERROR
         }
         if (config.blockRoot && SecurityAndDeviceHelper.isDeviceRooted()) {
-            return "Conexión bloqueada: dispositivo con Root detectado"
+            return "Conexión bloqueada: dispositivo con Root detectado" to VpnState.ERROR
         }
         if (config.lockedHwid.isNotBlank()) {
             val myHwid = SecurityAndDeviceHelper.getDeviceHwid(this)
             if (!config.lockedHwid.equals(myHwid, ignoreCase = true)) {
-                return "Archivo restringido a otro dispositivo (HWID no coincide)"
+                return "Archivo restringido a otro dispositivo (HWID no coincide)" to VpnState.AUTH_ERROR
             }
         }
         if (config.mobileDataOnly && !SecurityAndDeviceHelper.isUsingMobileData(this)) {
-            return "Este servidor solo permite Datos Móviles (apaga el Wi-Fi)"
+            return "Este servidor solo permite Datos Móviles (apaga el Wi-Fi)" to VpnState.ERROR
         }
         return null
     }
@@ -338,83 +351,162 @@ class HcYoniVpnService : VpnService() {
         engineJob = serviceScope.launch {
             var attempt = 0
             var quickDrops = 0
+            var methodIndex = 0
+            var consecutiveSweepFailures = 0
+            var lastFingerprint = ""
 
             while (isActive && shouldRun) {
                 val cfg = ConfigStore.loadConfig(this@HcYoniVpnService).takeIf { it.sshHost.isNotBlank() }
                     ?: initialConfig
-                runningConfigFingerprint = buildConfigFingerprint(cfg)
+                val currentFp = buildConfigFingerprint(cfg)
+                if (currentFp != lastFingerprint) {
+                    methodIndex = 0
+                    quickDrops = 0
+                    consecutiveSweepFailures = 0
+                    lastFingerprint = currentFp
+                }
+                runningConfigFingerprint = currentFp
                 VpnStateBus.updateConnectionMeta(cfg.selectedPanelServerId, cfg.profileName)
 
                 val secError = validateSecurityConstraints(cfg)
                 if (secError != null) {
-                    VpnStateBus.log("Seguridad", secError, LogLevel.ERROR)
-                    stopWithError(secError)
+                    VpnStateBus.log("Seguridad", secError.first, LogLevel.ERROR)
+                    stopWithError(secError.first, secError.second)
                     break
                 }
 
+                val methods = cfg.allMethods()
+                if (methods.isEmpty()) {
+                    stopWithError("Configura o elige un servidor primero", VpnState.ERROR)
+                    break
+                }
+                if (methodIndex >= methods.size) methodIndex = 0
+
+                val currentMethod = methods[methodIndex]
+                val effectiveCfg = cfg.applyMethod(currentMethod)
+                val hasMultiMethods = methods.size > 1
+                val methodLabel = currentMethod.label.ifBlank { "Método ${methodIndex + 1}" }
+                val methodSuffix = if (hasMultiMethods) " • $methodLabel (${methodIndex + 1}/${methods.size})" else ""
+
                 attempt++
-                val serverLabel = visibleServerLabel(cfg)
+                val serverLabel = visibleServerLabel(effectiveCfg)
                 val stateLabel = if (attempt == 1) VpnState.CONNECTING else VpnState.RECONNECTING
                 val statusText = if (attempt == 1) {
-                    "Conectando a $serverLabel..."
+                    "Conectando a $serverLabel$methodSuffix..."
                 } else {
-                    "Reconectando túnel (intento #$attempt)..."
+                    "Reconectando$methodSuffix (intento #$attempt)..."
                 }
                 VpnStateBus.updateState(stateLabel, statusText)
                 updateNotification(statusText)
 
+                if (hasMultiMethods) {
+                    VpnStateBus.log("VPN", "Iniciando $methodLabel (${methodIndex + 1}/${methods.size})...", LogLevel.INFO)
+                }
+
                 try {
-                    val sessionDurationMs = runSingleSession(cfg)
+                    val sessionDurationMs = runSingleSession(
+                        config = effectiveCfg,
+                        activeMethodTag = if (hasMultiMethods) methodLabel else ""
+                    )
                     if (!shouldRun) break
 
                     if (sessionDurationMs >= 10_000L) {
                         quickDrops = 0
+                        consecutiveSweepFailures = 0
                     } else {
                         quickDrops++
+                        if (hasMultiMethods) {
+                            methodIndex = (methodIndex + 1) % methods.size
+                        }
                     }
 
                     if (sshManager.lastHintIndicatesExpired()) {
                         val expiredMsg = "Tu cuenta está vencida en el servidor. ¡Es hora de renovar!"
                         VpnStateBus.log("Cuenta", "❌ $expiredMsg", LogLevel.ERROR)
-                        stopWithError(expiredMsg)
+                        stopWithError(expiredMsg, VpnState.AUTH_ERROR)
                         break
                     }
 
-                    if (quickDrops >= 2) {
+                    val maxQuickDrops = maxOf(2, methods.size * 2)
+                    if (quickDrops >= maxQuickDrops) {
                         val dropMsg = "El servidor cerró la conexión al instante: tu cuenta puede estar vencida (¡es hora de renovar!) o superó el límite de conexiones."
                         VpnStateBus.log("Cuenta", "⚠️ $dropMsg", LogLevel.ERROR)
-                        stopWithError("Cuenta vencida o límite superado • ¡Renueva tu acceso!")
+                        stopWithError("Cuenta vencida o límite superado • ¡Renueva tu acceso!", VpnState.AUTH_ERROR)
                         break
                     }
 
                     if (!cfg.autoReconnect) break
-                    VpnStateBus.log("VPN", "Conexión interrumpida; reintentando en 3s...", LogLevel.WARN)
-                    delay(3_000)
+                    if (hasMultiMethods) {
+                        val nextLabel = methods[methodIndex].label.ifBlank { "Método ${methodIndex + 1}" }
+                        VpnStateBus.log("VPN", "Sesión interrumpida; cambiando automáticamente a $nextLabel...", LogLevel.WARN)
+                        delay(700L)
+                    } else {
+                        VpnStateBus.log("VPN", "Conexión interrumpida; reintentando en 3s...", LogLevel.WARN)
+                        delay(3_000L)
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (authEx: SshAuthException) {
                     teardownPipeline()
                     val msg = authEx.message ?: "Error de usuario o contraseña"
-                    stopWithError(msg)
+                    stopWithError(msg, VpnState.AUTH_ERROR)
                     break
                 } catch (t: Throwable) {
                     teardownPipeline()
-                    val errMsg = sanitizeTunnelError(cfg, t)
-                    VpnStateBus.log("VPN", errMsg, LogLevel.ERROR)
-
-                    if (!shouldRun || !cfg.autoReconnect) {
-                        stopWithError(errMsg)
+                    val nestedAuth = findSshAuthException(t)
+                    if (nestedAuth != null) {
+                        val msg = nestedAuth.message ?: "Tu acceso o cuenta venció. ¡Es hora de renovar!"
+                        VpnStateBus.log("Cuenta", "❌ $msg", LogLevel.ERROR)
+                        stopWithError(msg, VpnState.AUTH_ERROR)
                         break
                     }
-                    VpnStateBus.updateState(VpnState.RECONNECTING, "Reintentando: $errMsg")
-                    updateNotification("Reconectando en 3.5s...")
-                    delay(3_500)
+
+                    val errMsg = sanitizeTunnelError(effectiveCfg, t)
+                    VpnStateBus.log(
+                        "VPN",
+                        if (hasMultiMethods) "$methodLabel falló: $errMsg" else errMsg,
+                        LogLevel.ERROR
+                    )
+
+                    if (!shouldRun) break
+
+                    if (hasMultiMethods) {
+                        consecutiveSweepFailures++
+                        methodIndex = (methodIndex + 1) % methods.size
+                        val nextLabel = methods[methodIndex].label.ifBlank { "Método ${methodIndex + 1}" }
+
+                        if (consecutiveSweepFailures % methods.size != 0) {
+                            VpnStateBus.log("VPN", "Failover automático → probando $nextLabel", LogLevel.INFO)
+                            VpnStateBus.updateState(VpnState.RECONNECTING, "Failover automático → $nextLabel...")
+                            updateNotification("Cambiando a $nextLabel...")
+                            delay(400L)
+                        } else {
+                            if (!cfg.autoReconnect) {
+                                stopWithError(errMsg, VpnState.SERVER_ERROR)
+                                break
+                            }
+                            VpnStateBus.updateState(VpnState.RECONNECTING, "Todos los métodos reintentarán en 3.5s...")
+                            updateNotification("Reconectando en 3.5s...")
+                            delay(3_500L)
+                        }
+                    } else {
+                        if (!cfg.autoReconnect) {
+                            stopWithError(errMsg, VpnState.ERROR)
+                            break
+                        }
+                        VpnStateBus.updateState(VpnState.RECONNECTING, "Reintentando: $errMsg")
+                        updateNotification("Reconectando en 3.5s...")
+                        delay(3_500L)
+                    }
                 }
             }
         }
     }
 
-    private suspend fun runSingleSession(config: VpnConfig): Long {
+    private suspend fun runSingleSession(
+        config: VpnConfig,
+        activeMethodTag: String = ""
+    ): Long {
         teardownPipeline()
 
         val protector: (Socket) -> Unit = { socket ->
@@ -489,22 +581,23 @@ class HcYoniVpnService : VpnService() {
 
         val connectedAt = System.currentTimeMillis()
         val label = visibleServerLabel(config)
+        val methodBadge = if (activeMethodTag.isNotBlank()) " [$activeMethodTag]" else ""
         val gamingActive = config.gamingModeOnly && config.gamingAllowedApps.isNotEmpty()
         VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
         VpnStateBus.updateState(
             VpnState.CONNECTED,
-            if (gamingActive) "Conectado (Gaming Exclusivo) • $label" else "Conectado • $label"
+            if (gamingActive) "Conectado (Gaming Exclusivo) • $label$methodBadge" else "Conectado • $label$methodBadge"
         )
         VpnStateBus.log(
             "VPN",
             if (gamingActive) {
-                "Túnel activo en MODO GAMING (${config.gamingAllowedApps.size} app(s) exclusivas)"
+                "Túnel activo$methodBadge en MODO GAMING (${config.gamingAllowedApps.size} app(s) exclusivas)"
             } else {
-                "Túnel TUN activo — Navegación y Juegos listos"
+                "Túnel TUN activo$methodBadge — Navegación y Juegos listos"
             },
             LogLevel.SUCCESS
         )
-        updateNotification("Conectado (0h 00m) • $label")
+        updateNotification("Conectado (0h 00m) • $label$methodBadge")
 
         startStatsLoop(socks, connectedAt)
 
@@ -661,7 +754,6 @@ class HcYoniVpnService : VpnService() {
                 lastTx = tx
                 lastRx = rx
 
-                // Cuando la app está cerrada evita despertar IPC/disco innecesariamente cada 10s
                 val shouldBroadcast = uiVisible || (tick % 15 == 0)
                 VpnStateBus.updateStats(
                     TrafficStats(
@@ -699,7 +791,7 @@ class HcYoniVpnService : VpnService() {
         }
     }
 
-    private fun stopWithError(errorMessage: String) {
+    private fun stopWithError(errorMessage: String, errorState: VpnState = VpnState.ERROR) {
         shouldRun = false
         runningConfigFingerprint = ""
         ConfigStore.setLastConnected(this, false)
@@ -709,7 +801,7 @@ class HcYoniVpnService : VpnService() {
         teardownPipeline()
         releaseLocks()
         VpnStateBus.resetStats()
-        VpnStateBus.updateState(VpnState.ERROR, errorMessage)
+        VpnStateBus.updateState(errorState, errorMessage)
         stopForegroundAndSelf()
     }
 
