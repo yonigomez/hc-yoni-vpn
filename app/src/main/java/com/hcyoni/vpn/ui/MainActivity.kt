@@ -76,6 +76,7 @@ import com.hcyoni.vpn.model.VpnState
 import com.hcyoni.vpn.util.BatteryAndSystemHelper
 import com.hcyoni.vpn.util.PanelNotificationHelper
 import com.hcyoni.vpn.util.SecurityAndDeviceHelper
+import com.hcyoni.vpn.util.ServerPingHelper
 import com.hcyoni.vpn.vpn.HcYoniVpnService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +128,12 @@ class MainActivity : AppCompatActivity() {
     private var isManualRefreshAnimating = false
     private var pendingBatteryPromptOnStart = false
     private var tvFocusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
+
+    private val serverLatencies = mutableMapOf<String, Long>()
+    private var isPingingServers = false
+    private var pingJob: Job? = null
+    private var autoPingTriggeredOnce = false
+    private var lastShownAuthErrorKey = ""
 
     private var pendingExportConfig: VpnConfig? = null
     private var pendingExportPassword: String = ""
@@ -254,6 +261,9 @@ class MainActivity : AppCompatActivity() {
 
         if (tvAutoOn) {
             triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = false)
+        } else if (initialConfig.usePanelMode && panelData.servers.isNotEmpty() && !isVpnActiveNow() && !autoPingTriggeredOnce) {
+            autoPingTriggeredOnce = true
+            measurePanelServersPing(forceRefresh = false, autoPickFastest = false, silent = true)
         }
 
         refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
@@ -304,6 +314,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pingJob?.cancel()
         stopRefreshButtonAnimation()
         TvModeHelper.detachWindowFocusHighlighter(window, tvFocusListener)
         tvFocusListener = null
@@ -498,6 +509,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnDrawerStore,
             binding.btnDrawerThemes,
             binding.btnDrawerNotices,
+            binding.btnDrawerHostChecker,
             binding.btnDrawerTvMode,
             binding.btnDrawerGamingMode,
             binding.btnDrawerWifiShare,
@@ -520,6 +532,18 @@ class MainActivity : AppCompatActivity() {
             setColor(Color.parseColor("#B30A1120"))
             setStroke((1.1f * density).toInt(), withAlpha(secondary, 125))
         }
+
+        connBinding.btnMeasurePing.strokeColor = subtleStroke
+        connBinding.btnMeasurePing.setTextColor(primary)
+        connBinding.btnMeasurePing.iconTint = ColorStateList.valueOf(primary)
+
+        connBinding.btnFastestServer.strokeColor = ColorStateList.valueOf(withAlpha(secondary, 95))
+        connBinding.btnFastestServer.setTextColor(secondary)
+        connBinding.btnFastestServer.iconTint = ColorStateList.valueOf(secondary)
+
+        connBinding.btnOpenHostChecker.strokeColor = subtleStroke
+        connBinding.btnOpenHostChecker.setTextColor(primary)
+        connBinding.btnOpenHostChecker.iconTint = ColorStateList.valueOf(primary)
 
         connBinding.ivSectionSshIcon.imageTintList = ColorStateList.valueOf(primary)
         connBinding.tvSectionSshTitle.setTextColor(primary)
@@ -607,6 +631,107 @@ class MainActivity : AppCompatActivity() {
         connBinding.btnRefreshPanelServers.isEnabled = true
     }
 
+    private fun measurePanelServersPing(
+        forceRefresh: Boolean,
+        autoPickFastest: Boolean,
+        silent: Boolean
+    ) {
+        val allServers = panelData.servers
+        if (allServers.isEmpty()) {
+            if (!silent) showMsg("No hay servidores del Panel cargados todavía")
+            return
+        }
+
+        val candidates = if (selectedServerCategory.equals("Todos", ignoreCase = true)) {
+            allServers
+        } else {
+            allServers.filter { it.effectiveCategory().equals(selectedServerCategory, ignoreCase = true) }
+                .ifEmpty { allServers }
+        }
+
+        if (isVpnActiveNow()) {
+            if (autoPickFastest) {
+                val cachedFastest = ServerPingHelper.findFastestServer(candidates, serverLatencies)
+                if (cachedFastest != null) {
+                    onPanelServerClicked(cachedFastest)
+                    val ms = serverLatencies[cachedFastest.id] ?: 0L
+                    showMsg("⚡ Más rápido: ${cachedFastest.name} ($ms ms)")
+                    return
+                }
+            }
+            if (!silent) {
+                showMsg("Desconecta la VPN primero para medir el ping directo real")
+            }
+            return
+        }
+
+        if (autoPickFastest && !forceRefresh && candidates.all { serverLatencies.containsKey(it.id) }) {
+            val fastest = ServerPingHelper.findFastestServer(candidates, serverLatencies)
+            if (fastest != null) {
+                onPanelServerClicked(fastest)
+                val ms = serverLatencies[fastest.id] ?: 0L
+                showMsg("⚡ Más rápido: ${fastest.name} ($ms ms)")
+                return
+            }
+        }
+
+        pingJob?.cancel()
+        isPingingServers = true
+        connBinding.btnMeasurePing.isEnabled = false
+        connBinding.btnMeasurePing.text = "Midiendo..."
+        if (forceRefresh) {
+            serverLatencies.clear()
+            ServerPingHelper.clearCache()
+        }
+        if (activeConfig.usePanelMode) {
+            renderPanelServersSection(activeConfig, resetScroll = false)
+        }
+
+        pingJob = lifecycleScope.launch {
+            try {
+                val results = ServerPingHelper.measureAllServers(
+                    servers = allServers,
+                    timeoutMs = 2_400,
+                    forceRefresh = forceRefresh
+                ) { serverId, pingMs ->
+                    runOnUiThread {
+                        serverLatencies[serverId] = pingMs
+                        if (activeConfig.usePanelMode) {
+                            renderPanelServersSection(activeConfig, resetScroll = false)
+                        }
+                    }
+                }
+                serverLatencies.putAll(results)
+                isPingingServers = false
+                connBinding.btnMeasurePing.isEnabled = true
+                connBinding.btnMeasurePing.text = "Medir Ping"
+                if (activeConfig.usePanelMode) {
+                    renderPanelServersSection(activeConfig, resetScroll = false)
+                }
+
+                if (autoPickFastest) {
+                    val fastest = ServerPingHelper.findFastestServer(candidates, serverLatencies)
+                    if (fastest != null) {
+                        val ms = serverLatencies[fastest.id] ?: 0L
+                        onPanelServerClicked(fastest)
+                        showMsg("⚡ Servidor más rápido: ${fastest.name} ($ms ms)")
+                    } else {
+                        showMsg("Ningún servidor respondió al ping en esta red")
+                    }
+                } else if (!silent) {
+                    val alive = results.values.count { it > 0L }
+                    showMsg("Ping medido ($alive/${results.size} activos)")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                isPingingServers = false
+                connBinding.btnMeasurePing.isEnabled = true
+                connBinding.btnMeasurePing.text = "Medir Ping"
+            }
+        }
+    }
+
     private fun refreshPanelDataFromNetwork(silent: Boolean, forceUiRefresh: Boolean) {
         if (isSyncInProgress) {
             if (silent) return
@@ -684,6 +809,13 @@ class MainActivity : AppCompatActivity() {
                             .ifBlank { "by: Yoni Gómez" }
                     }
 
+                    if (!silent && !isVpnActiveNow() && fresh.servers.isNotEmpty()) {
+                        measurePanelServersPing(forceRefresh = true, autoPickFastest = false, silent = true)
+                    } else if (!autoPingTriggeredOnce && !isVpnActiveNow() && fresh.servers.isNotEmpty() && activeConfig.usePanelMode) {
+                        autoPingTriggeredOnce = true
+                        measurePanelServersPing(forceRefresh = false, autoPickFastest = false, silent = true)
+                    }
+
                     if (ConfigStore.isTvModeEnabled(this@MainActivity)) {
                         triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = false)
                     }
@@ -720,6 +852,7 @@ class MainActivity : AppCompatActivity() {
             oldCfg.useTls != newCfg.useTls ||
             oldCfg.sniHost != newCfg.sniHost ||
             oldCfg.payload != newCfg.payload ||
+            oldCfg.fallbackMethods != newCfg.fallbackMethods ||
             oldCfg.udpgwPort != newCfg.udpgwPort ||
             oldCfg.forceHwidAuth != newCfg.forceHwidAuth ||
             oldCfg.mobileDataOnly != newCfg.mobileDataOnly ||
@@ -729,6 +862,57 @@ class MainActivity : AppCompatActivity() {
 
     private fun isVpnActiveNow(): Boolean {
         return VpnStateBus.state.value.isActiveTunnel()
+    }
+
+    private fun openHostChecker() {
+        val current = collectConfigFromUi()
+        SaveAndDialogsHelper.showHostCheckerDialog(this, current) { host, port, asSni ->
+            if (asSni) {
+                if (!current.lockServerAndProxy && !current.usePanelMode) {
+                    val updated = current.copy(useTls = true, sniHost = host)
+                    ConfigStore.saveConfig(this, updated)
+                    applyConfigToUi(updated)
+                    showMsg("SNI aplicado: $host")
+                }
+            } else {
+                val canProxy = (!current.lockServerAndProxy || current.unlockProxy) && !current.usePanelMode
+                if (canProxy) {
+                    val updated = current.copy(proxyHost = host, proxyPort = port)
+                    ConfigStore.saveConfig(this, updated)
+                    applyConfigToUi(updated)
+                    showMsg("Proxy aplicado: $host:$port")
+                }
+            }
+        }
+    }
+
+    private fun openSmartRenewalDialog(customTitle: String? = null, customMessage: String? = null) {
+        val state = VpnStateBus.state.value
+        val statusMsg = VpnStateBus.statusMessage.value
+        val title = customTitle ?: when {
+            state == VpnState.AUTH_ERROR -> "Renovar / Activar Acceso"
+            activeConfig.expiryDateMillis > 0L && System.currentTimeMillis() > activeConfig.expiryDateMillis ->
+                "Tu acceso venció"
+            else -> "Tu acceso está por vencer"
+        }
+        val body = customMessage ?: when {
+            state == VpnState.AUTH_ERROR ->
+                "$statusMsg\n\nToca 'Renovar por WhatsApp' o 'Abrir Tienda' para activar o renovar tu acceso en segundos."
+            activeConfig.expiryDateMillis > 0L -> {
+                val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                "Fecha de vencimiento: ${fmt.format(Date(activeConfig.expiryDateMillis))}.\n\nPuedes renovar ahora mismo con 1 toque sin perder tu servicio."
+            }
+            else -> "Renueva o activa tu acceso con 1 toque."
+        }
+
+        PanelUiHelper.showSmartRenewalDialog(
+            context = this,
+            title = title,
+            message = body,
+            myHwid = myHwid,
+            storeUrl = panelData.storeUrl,
+            onFallbackWhatsApp = { launchWhatsApp() }
+        )
     }
 
     private fun handleIncomingIntent(incoming: Intent?) {
@@ -913,6 +1097,7 @@ class MainActivity : AppCompatActivity() {
         val allServers = panelData.servers
         if (allServers.isEmpty()) {
             connBinding.hsvServerCategories.visibility = View.GONE
+            connBinding.rowPanelPingActions.visibility = View.GONE
             connBinding.scrollPanelServers.visibility = View.GONE
             connBinding.tvPanelServersEmpty.visibility = View.VISIBLE
             connBinding.tvPanelServersEmpty.text = "No hay servidores disponibles todavía. Toca Actualizar."
@@ -925,6 +1110,7 @@ class MainActivity : AppCompatActivity() {
         selectedServerCategory = matchedCategory ?: "Todos"
 
         connBinding.hsvServerCategories.visibility = View.VISIBLE
+        connBinding.rowPanelPingActions.visibility = View.VISIBLE
         renderServerCategoryChips(categories)
 
         val filteredServers = if (selectedServerCategory.equals("Todos", ignoreCase = true)) {
@@ -935,7 +1121,12 @@ class MainActivity : AppCompatActivity() {
 
         val activeMatched = allServers.firstOrNull { it.id == config.selectedPanelServerId }
         connBinding.tvSelectedPanelServer.text = if (activeMatched != null) {
-            "Activo: ${activeMatched.name} (${activeMatched.effectiveCategory()})"
+            val methodsTag = if (activeMatched.totalMethodsCount() > 1) {
+                " • ${activeMatched.totalMethodsCount()} métodos"
+            } else {
+                ""
+            }
+            "Activo: ${activeMatched.name} (${activeMatched.effectiveCategory()}$methodsTag)"
         } else {
             "Toca un servidor de la lista para conectarte"
         }
@@ -952,10 +1143,12 @@ class MainActivity : AppCompatActivity() {
         connBinding.tvPanelServersEmpty.visibility = View.GONE
 
         PanelUiHelper.populateServerList(
-            this,
-            connBinding.llPanelServersList,
-            filteredServers,
-            config.selectedPanelServerId
+            context = this,
+            container = connBinding.llPanelServersList,
+            servers = filteredServers,
+            selectedId = config.selectedPanelServerId,
+            latencies = serverLatencies,
+            isPinging = isPingingServers
         ) { chosen -> onPanelServerClicked(chosen) }
 
         adjustPanelServersScrollHeight(filteredServers.size)
@@ -1161,6 +1354,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnExportConfig.setOnClickListener { openSaveDialog() }
         binding.btnClearConfig.setOnClickListener { askClearConfig() }
 
+        binding.btnSmartRenew.setOnClickListener { openSmartRenewalDialog() }
+        binding.tvExpiryBadge.setOnClickListener { openSmartRenewalDialog() }
+
         connBinding.btnModePanel.setOnClickListener {
             if (activeConfig.usePanelMode) return@setOnClickListener
             val updated = collectConfigFromUi().copy(usePanelMode = true)
@@ -1191,8 +1387,17 @@ class MainActivity : AppCompatActivity() {
         connBinding.btnRefreshPanelServers.setOnClickListener {
             refreshPanelDataFromNetwork(silent = false, forceUiRefresh = true)
         }
+        connBinding.btnMeasurePing.setOnClickListener {
+            measurePanelServersPing(forceRefresh = true, autoPickFastest = false, silent = false)
+        }
+        connBinding.btnFastestServer.setOnClickListener {
+            measurePanelServersPing(forceRefresh = false, autoPickFastest = true, silent = false)
+        }
         connBinding.btnServerGuide.setOnClickListener {
             SaveAndDialogsHelper.showServersGuideDialog(this)
+        }
+        connBinding.btnOpenHostChecker.setOnClickListener {
+            openHostChecker()
         }
 
         binding.btnDrawerCopyHwid.setOnClickListener {
@@ -1218,6 +1423,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnDrawerNotices.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             PanelUiHelper.showNoticesListDialog(this, "Avisos del Panel", panelData.notices)
+        }
+        binding.btnDrawerHostChecker.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            openHostChecker()
         }
         binding.btnDrawerTvMode.setOnClickListener {
             val newTvState = !ConfigStore.isTvModeEnabled(this)
@@ -1553,12 +1762,15 @@ class MainActivity : AppCompatActivity() {
 
         payloadBinding.tvPayloadLockedBanner.visibility = if (config.lockPayload) View.VISIBLE else View.GONE
 
+        var showRenewForExpiry = false
         if (config.expiryDateMillis > 0L) {
             val diff = config.expiryDateMillis - System.currentTimeMillis()
             val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
             if (diff <= 0L) {
                 binding.tvExpiryBadge.text = "Vencido (${fmt.format(Date(config.expiryDateMillis))}) • Es hora de renovar"
                 binding.tvExpiryBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
+                binding.btnSmartRenew.text = "Renovar Acceso Vencido (1 toque)"
+                showRenewForExpiry = true
             } else {
                 val days = diff / 86_400_000L
                 val hrs = (diff % 86_400_000L) / 3_600_000L
@@ -1566,11 +1778,18 @@ class MainActivity : AppCompatActivity() {
                 binding.tvExpiryBadge.setTextColor(
                     ContextCompat.getColor(this, if (days <= 2L) R.color.accent_amber else activeSecondaryColor)
                 )
+                if (days <= 2L) {
+                    binding.btnSmartRenew.text = "Vence pronto (${days}d ${hrs}h) • Renovar ahora"
+                    showRenewForExpiry = true
+                }
             }
             binding.tvExpiryBadge.visibility = View.VISIBLE
         } else {
             binding.tvExpiryBadge.visibility = View.GONE
         }
+
+        val isAuthError = VpnStateBus.state.value == VpnState.AUTH_ERROR
+        binding.btnSmartRenew.visibility = if (showRenewForExpiry || isAuthError) View.VISIBLE else View.GONE
 
         val dark = ContextCompat.getColor(this, R.color.bg_primary)
         val txtPrim = ContextCompat.getColor(this, R.color.text_primary)
@@ -1757,12 +1976,27 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     VpnStateBus.state.collect { st ->
-                        drawState(st, VpnStateBus.statusMessage.value)
+                        val msg = VpnStateBus.statusMessage.value
+                        drawState(st, msg)
                         if (st == VpnState.CONNECTED && !syncedDuringCurrentVpn) {
+                            lastShownAuthErrorKey = ""
                             syncedDuringCurrentVpn = true
                             delay(1_200)
                             refreshPanelDataFromNetwork(silent = true, forceUiRefresh = true)
-                        } else if (st == VpnState.DISCONNECTED || st.isErrorState()) {
+                        } else if (st == VpnState.CONNECTING || st == VpnState.DISCONNECTED) {
+                            lastShownAuthErrorKey = ""
+                            if (st == VpnState.DISCONNECTED) syncedDuringCurrentVpn = false
+                        } else if (st == VpnState.AUTH_ERROR) {
+                            syncedDuringCurrentVpn = false
+                            val errKey = msg.ifBlank { "AUTH_ERROR" }
+                            if (errKey != lastShownAuthErrorKey && !hasMandatoryUpdate()) {
+                                lastShownAuthErrorKey = errKey
+                                openSmartRenewalDialog(
+                                    customTitle = "Renovar / Activar Acceso",
+                                    customMessage = "$msg\n\nToca 'Renovar por WhatsApp' o 'Abrir Tienda' para renovar o registrar tu HWID ahora mismo."
+                                )
+                            }
+                        } else if (st.isErrorState()) {
                             syncedDuringCurrentVpn = false
                         }
                     }
@@ -1827,6 +2061,9 @@ class MainActivity : AppCompatActivity() {
         val red = ContextCompat.getColor(this, R.color.accent_red)
         val gray = ContextCompat.getColor(this, R.color.text_secondary)
 
+        val nearExpiry = activeConfig.expiryDateMillis > 0L &&
+            ((activeConfig.expiryDateMillis - System.currentTimeMillis()) <= 2L * 86_400_000L)
+
         when (state) {
             VpnState.DISCONNECTED -> {
                 binding.badgeStatus.text = getString(R.string.status_disconnected)
@@ -1837,6 +2074,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
                 binding.tvDuration.text = "0h 00m 00s"
                 binding.tvDuration.setTextColor(gray)
+                binding.btnSmartRenew.visibility = if (nearExpiry) View.VISIBLE else View.GONE
             }
             VpnState.CONNECTING -> {
                 binding.badgeStatus.text = getString(R.string.status_connecting)
@@ -1845,6 +2083,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(amber)
                 binding.btnConnectToggle.setTextColor(dark)
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
+                binding.btnSmartRenew.visibility = if (nearExpiry) View.VISIBLE else View.GONE
             }
             VpnState.CONNECTED_NO_TRAFFIC -> {
                 binding.badgeStatus.text = "SIN TRÁFICO"
@@ -1854,6 +2093,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.setTextColor(dark)
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
                 binding.tvDuration.setTextColor(amber)
+                binding.btnSmartRenew.visibility = if (nearExpiry) View.VISIBLE else View.GONE
             }
             VpnState.RECONNECTING -> {
                 binding.badgeStatus.text = "RECUPERANDO"
@@ -1862,6 +2102,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.backgroundTintList = ColorStateList.valueOf(blue)
                 binding.btnConnectToggle.setTextColor(Color.WHITE)
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(Color.WHITE)
+                binding.btnSmartRenew.visibility = if (nearExpiry) View.VISIBLE else View.GONE
             }
             VpnState.CONNECTED -> {
                 binding.badgeStatus.text = getString(R.string.status_connected)
@@ -1871,6 +2112,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.setTextColor(Color.WHITE)
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(Color.WHITE)
                 binding.tvDuration.setTextColor(activeSecondaryColor)
+                binding.btnSmartRenew.visibility = if (nearExpiry) View.VISIBLE else View.GONE
             }
             VpnState.AUTH_ERROR -> {
                 binding.badgeStatus.text = "ERROR ACCESO"
@@ -1881,6 +2123,8 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
                 binding.tvDuration.text = "0h 00m 00s"
                 binding.tvDuration.setTextColor(gray)
+                binding.btnSmartRenew.text = "Activar HWID / Renovar Acceso (1 toque)"
+                binding.btnSmartRenew.visibility = View.VISIBLE
             }
             VpnState.SERVER_ERROR -> {
                 binding.badgeStatus.text = "ERROR SERVIDOR"
@@ -1891,6 +2135,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
                 binding.tvDuration.text = "0h 00m 00s"
                 binding.tvDuration.setTextColor(gray)
+                binding.btnSmartRenew.visibility = if (nearExpiry) View.VISIBLE else View.GONE
             }
             VpnState.ERROR -> {
                 binding.badgeStatus.text = "ERROR"
@@ -1901,6 +2146,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnConnectToggle.iconTint = ColorStateList.valueOf(dark)
                 binding.tvDuration.text = "0h 00m 00s"
                 binding.tvDuration.setTextColor(gray)
+                binding.btnSmartRenew.visibility = if (nearExpiry) View.VISIBLE else View.GONE
             }
         }
     }
