@@ -1,5 +1,6 @@
 package com.hcyoni.vpn.ssh
 
+import android.os.Process
 import com.hcyoni.vpn.model.LogLevel
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.Session
@@ -90,7 +91,14 @@ class LocalSocks5Server(
         TimeUnit.SECONDS,
         SynchronousQueue(),
         ThreadFactory { runnable ->
-            Thread(runnable, "HCYoni-Socks-${threadCounter.incrementAndGet()}").apply {
+            Thread({
+                try {
+                    // Mantiene alta prioridad de CPU aunque la app esté cerrada o minimizada
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                } catch (_: Throwable) {
+                }
+                runnable.run()
+            }, "HCYoni-Socks-${threadCounter.incrementAndGet()}").apply {
                 isDaemon = true
             }
         }
@@ -538,7 +546,6 @@ class LocalSocks5Server(
         if (atyp == 0x04 && !enableIpv6) return
 
         val knownInet = directInet
-        // Bloquea únicamente paquetes locales/broadcast de descubrimiento de cámaras (192.168.x, 10.x, 224+, 255.255.255.255)
         if (knownInet != null && isCameraLanOrBroadcast(knownInet)) return
 
         val socksAddrHeader = data.copyOfRange(3, headerEnd)
