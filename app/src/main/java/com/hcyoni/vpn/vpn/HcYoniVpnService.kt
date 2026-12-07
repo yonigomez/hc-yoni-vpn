@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.IpPrefix
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -45,6 +46,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.ConnectException
+import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -89,7 +91,19 @@ class HcYoniVpnService : VpnService() {
 
         override fun onLost(network: Network) {
             if (underlyingNetwork == network) {
-                underlyingNetwork = null
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val fallback = cm?.allNetworks?.firstOrNull { net ->
+                    if (net == network) return@firstOrNull false
+                    val caps = cm.getNetworkCapabilities(net)
+                    caps != null &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                }
+                underlyingNetwork = fallback
+                try {
+                    setUnderlyingNetworks(if (fallback != null) arrayOf(fallback) else null)
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -156,6 +170,7 @@ class HcYoniVpnService : VpnService() {
             )
             shouldRun = true
             ConfigStore.setLastConnected(this, true)
+            VpnWatchdogReceiver.scheduleWatchdog(this)
             acquireLocks()
             engineJob?.cancel()
             statsJob?.cancel()
@@ -187,6 +202,7 @@ class HcYoniVpnService : VpnService() {
             shouldRun = true
             runningConfigFingerprint = newFingerprint
             ConfigStore.setLastConnected(this, true)
+            VpnWatchdogReceiver.scheduleWatchdog(this)
             acquireLocks()
             VpnStateBus.updateConnectionMeta(config.selectedPanelServerId, config.profileName)
             startEngine(config)
@@ -197,7 +213,8 @@ class HcYoniVpnService : VpnService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (shouldRun) {
-            VpnStateBus.log("VPN", "App minimizada; túnel activo a máxima velocidad", LogLevel.INFO)
+            VpnWatchdogReceiver.scheduleWatchdog(this)
+            VpnStateBus.log("VPN", "App en segundo plano; túnel activo y protegido", LogLevel.INFO)
         }
     }
 
@@ -439,10 +456,10 @@ class HcYoniVpnService : VpnService() {
                     if (hasMultiMethods) {
                         val nextLabel = methods[methodIndex].label.ifBlank { "Método ${methodIndex + 1}" }
                         VpnStateBus.log("VPN", "Sesión interrumpida; cambiando automáticamente a $nextLabel...", LogLevel.WARN)
-                        delay(700L)
+                        delay(350L)
                     } else {
-                        VpnStateBus.log("VPN", "Conexión interrumpida; reintentando en 3s...", LogLevel.WARN)
-                        delay(3_000L)
+                        VpnStateBus.log("VPN", "Conexión interrumpida; reintentando en 2s...", LogLevel.WARN)
+                        delay(2_000L)
                     }
                 } catch (ce: CancellationException) {
                     throw ce
@@ -476,18 +493,18 @@ class HcYoniVpnService : VpnService() {
                         val nextLabel = methods[methodIndex].label.ifBlank { "Método ${methodIndex + 1}" }
 
                         if (consecutiveSweepFailures % methods.size != 0) {
-                            VpnStateBus.log("VPN", "Failover automático → probando $nextLabel", LogLevel.INFO)
+                            VpnStateBus.log("VPN", "Failover instantáneo → probando $nextLabel", LogLevel.INFO)
                             VpnStateBus.updateState(VpnState.RECONNECTING, "Failover automático → $nextLabel...")
                             updateNotification("Cambiando a $nextLabel...")
-                            delay(400L)
+                            delay(150L)
                         } else {
                             if (!cfg.autoReconnect) {
                                 stopWithError(errMsg, VpnState.SERVER_ERROR)
                                 break
                             }
-                            VpnStateBus.updateState(VpnState.RECONNECTING, "Todos los métodos reintentarán en 3.5s...")
-                            updateNotification("Reconectando en 3.5s...")
-                            delay(3_500L)
+                            VpnStateBus.updateState(VpnState.RECONNECTING, "Reintentando en 2.5s: $errMsg")
+                            updateNotification("Reconectando en 2.5s...")
+                            delay(2_500L)
                         }
                     } else {
                         if (!cfg.autoReconnect) {
@@ -495,8 +512,8 @@ class HcYoniVpnService : VpnService() {
                             break
                         }
                         VpnStateBus.updateState(VpnState.RECONNECTING, "Reintentando: $errMsg")
-                        updateNotification("Reconectando en 3.5s...")
-                        delay(3_500L)
+                        updateNotification("Reconectando en 2.5s...")
+                        delay(2_500L)
                     }
                 }
             }
@@ -542,7 +559,7 @@ class HcYoniVpnService : VpnService() {
         socksServer = socks
         VpnStateBus.log(
             "SOCKS5",
-            "Proxy local activo (Juegos UDPGW: ${if (config.udpgwEnabled) config.udpgwPort else "Desactivado"})",
+            "Proxy rápido activo (UDPGW Juegos/Cámaras: ${if (config.udpgwEnabled) config.udpgwPort else "Desactivado"})",
             LogLevel.INFO
         )
 
@@ -564,12 +581,12 @@ class HcYoniVpnService : VpnService() {
         }
 
         var nativeUp = false
-        for (i in 0 until 15) {
+        for (i in 0 until 45) {
             if (TProxyService.TProxyIsRunning()) {
                 nativeUp = true
                 break
             }
-            delay(100)
+            delay(25)
         }
         if (!nativeUp) {
             val errDetail = if (hevLogFile.exists()) hevLogFile.readText().trim().takeLast(250) else ""
@@ -593,7 +610,7 @@ class HcYoniVpnService : VpnService() {
             if (gamingActive) {
                 "Túnel activo$methodBadge en MODO GAMING (${config.gamingAllowedApps.size} app(s) exclusivas)"
             } else {
-                "Túnel TUN activo$methodBadge — Navegación y Juegos listos"
+                "Túnel TUN activo$methodBadge — Máxima velocidad y red local libre para cámaras"
             },
             LogLevel.SUCCESS
         )
@@ -602,7 +619,7 @@ class HcYoniVpnService : VpnService() {
         startStatsLoop(socks, connectedAt)
 
         while (shouldRun && sshManager.isConnected() && TProxyService.TProxyIsRunning()) {
-            delay(1_500)
+            delay(1_200)
         }
 
         val durationMs = (System.currentTimeMillis() - connectedAt).coerceAtLeast(0L)
@@ -613,7 +630,7 @@ class HcYoniVpnService : VpnService() {
             } catch (_: Throwable) {
                 false
             }
-            VpnStateBus.log("VPN", "Sesión finalizada (SSH=$sshAlive, TUN=$tunAlive)", LogLevel.WARN)
+            VpnStateBus.log("VPN", "Sesión interrumpida (SSH=$sshAlive, TUN=$tunAlive)", LogLevel.WARN)
         }
 
         statsJob?.cancel()
@@ -661,8 +678,9 @@ class HcYoniVpnService : VpnService() {
             .setSession(getString(R.string.app_name))
             .setMtu(1420)
             .addAddress("198.18.0.1", 32)
-            .addRoute("0.0.0.0", 0)
             .addDnsServer(primaryDns)
+
+        configureInternetOnlyRoutesExcludingLan(builder)
 
         if (secondaryDns.isNotBlank() && secondaryDns != primaryDns) {
             builder.addDnsServer(secondaryDns)
@@ -671,6 +689,13 @@ class HcYoniVpnService : VpnService() {
         if (config.enableIpv6) {
             builder.addAddress("fc00::1", 128)
             builder.addRoute("::", 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName("fe80::"), 10))
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName("ff00::"), 8))
+                } catch (_: Exception) {
+                }
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -708,6 +733,55 @@ class HcYoniVpnService : VpnService() {
             ?: throw IllegalStateException("Android denegó la creación de la interfaz TUN")
     }
 
+    private fun configureInternetOnlyRoutesExcludingLan(builder: Builder) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            builder.addRoute("0.0.0.0", 0)
+            val localExclusions = listOf(
+                "0.0.0.0" to 8,
+                "10.0.0.0" to 8,
+                "127.0.0.0" to 8,
+                "169.254.0.0" to 16,
+                "172.16.0.0" to 12,
+                "192.168.0.0" to 16,
+                "224.0.0.0" to 4,
+                "240.0.0.0" to 4
+            )
+            for ((ip, prefix) in localExclusions) {
+                try {
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName(ip), prefix))
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+
+        // Android 8-12: rutear todo Internet público y dejar libre LAN local (cámaras, NVR, Chromecast)
+        val publicIpv4Routes = listOf(
+            "1.0.0.0" to 8, "2.0.0.0" to 7, "4.0.0.0" to 6, "8.0.0.0" to 7,
+            "11.0.0.0" to 8, "12.0.0.0" to 6, "16.0.0.0" to 4, "32.0.0.0" to 3,
+            "64.0.0.0" to 3, "96.0.0.0" to 4, "112.0.0.0" to 5, "120.0.0.0" to 6,
+            "124.0.0.0" to 7, "126.0.0.0" to 8,
+            "128.0.0.0" to 3, "160.0.0.0" to 5, "168.0.0.0" to 8,
+            "169.0.0.0" to 9, "169.128.0.0" to 10, "169.192.0.0" to 11,
+            "169.224.0.0" to 12, "169.240.0.0" to 13, "169.248.0.0" to 14,
+            "169.252.0.0" to 15, "169.255.0.0" to 16,
+            "170.0.0.0" to 7, "172.0.0.0" to 12,
+            "172.32.0.0" to 11, "172.64.0.0" to 10, "172.128.0.0" to 9,
+            "173.0.0.0" to 8, "174.0.0.0" to 7, "176.0.0.0" to 4,
+            "192.0.0.0" to 9, "192.128.0.0" to 11, "192.160.0.0" to 13,
+            "192.169.0.0" to 16, "192.170.0.0" to 15, "192.172.0.0" to 14,
+            "192.176.0.0" to 12, "192.192.0.0" to 10,
+            "193.0.0.0" to 8, "194.0.0.0" to 7, "196.0.0.0" to 6,
+            "200.0.0.0" to 5, "208.0.0.0" to 4
+        )
+        for ((ip, prefix) in publicIpv4Routes) {
+            try {
+                builder.addRoute(ip, prefix)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun writeHevConfigFile(socksPort: Int, config: VpnConfig, logPath: String): File {
         val sb = StringBuilder()
         sb.append("tunnel:\n")
@@ -722,13 +796,13 @@ class HcYoniVpnService : VpnService() {
         sb.append("  udp: 'udp'\n")
         sb.append("misc:\n")
         sb.append("  task-stack-size: 86016\n")
-        sb.append("  tcp-buffer-size: 65536\n")
-        sb.append("  udp-recv-buffer-size: 524288\n")
+        sb.append("  tcp-buffer-size: 131072\n")
+        sb.append("  udp-recv-buffer-size: 1048576\n")
         sb.append("  udp-copy-buffer-nums: 64\n")
-        sb.append("  max-session-count: 1024\n")
-        sb.append("  connect-timeout: 10000\n")
-        sb.append("  tcp-read-write-timeout: 180000\n")
-        sb.append("  udp-read-write-timeout: 45000\n")
+        sb.append("  max-session-count: 2048\n")
+        sb.append("  connect-timeout: 8000\n")
+        sb.append("  tcp-read-write-timeout: 300000\n")
+        sb.append("  udp-read-write-timeout: 60000\n")
         sb.append("  log-file: '").append(logPath).append("'\n")
         sb.append("  log-level: warn\n")
 
@@ -795,6 +869,7 @@ class HcYoniVpnService : VpnService() {
         shouldRun = false
         runningConfigFingerprint = ""
         ConfigStore.setLastConnected(this, false)
+        VpnWatchdogReceiver.cancelWatchdog(this)
         backgroundPanelSyncJob?.cancel()
         engineJob?.cancel()
         statsJob?.cancel()
@@ -810,6 +885,7 @@ class HcYoniVpnService : VpnService() {
         runningConfigFingerprint = ""
         if (userInitiated) {
             ConfigStore.setLastConnected(this, false)
+            VpnWatchdogReceiver.cancelWatchdog(this)
         }
         backgroundPanelSyncJob?.cancel()
         engineJob?.cancel()
