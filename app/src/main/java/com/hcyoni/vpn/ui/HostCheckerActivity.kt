@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -351,7 +352,6 @@ class HostCheckerActivity : AppCompatActivity() {
                 }
             }
 
-            // Fila 1: Host + Badge CDN
             val topRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -384,7 +384,6 @@ class HostCheckerActivity : AppCompatActivity() {
             topRow.addView(tvHost)
             topRow.addView(tvCdnBadge)
 
-            // Fila 2: Estado HTTP/HTTPS, Latencia e IP
             val statusSummary = buildString {
                 append(res.bestStatusText())
                 if (res.latencyMs > 0L) append("  •  ${res.latencyMs} ms")
@@ -398,7 +397,6 @@ class HostCheckerActivity : AppCompatActivity() {
                 setPadding(0, (5 * density).toInt(), 0, (2 * density).toInt())
             }
 
-            // Fila 3: Puertos
             val tvPorts = TextView(this).apply {
                 text = "Puertos → ${res.portsSummaryText()}"
                 textSize = 11.5f
@@ -406,7 +404,6 @@ class HostCheckerActivity : AppCompatActivity() {
                 setPadding(0, (2 * density).toInt(), 0, (2 * density).toInt())
             }
 
-            // Fila 4: País / Nodo + Compañía / Red
             val tvCountry = TextView(this).apply {
                 text = "País/Nodo: ${res.countryInfo}"
                 textSize = 11.5f
@@ -448,7 +445,6 @@ class HostCheckerActivity : AppCompatActivity() {
                 }
             }
 
-            // Fila 5A: Copiar | Crear Payload | Detalles (siempre simétricos, nunca se aplastan)
             val rowActionsA = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -491,7 +487,6 @@ class HostCheckerActivity : AppCompatActivity() {
             card.addView(tvCompat)
             card.addView(rowActionsA)
 
-            // Fila 5B: Usar como SNI | Usar como Proxy (solo si el perfil actual permite editar)
             if (canEditServer || canEditProxy) {
                 val rowActionsB = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -598,7 +593,7 @@ class HostCheckerActivity : AppCompatActivity() {
         }
         box.addView(tvHeader)
 
-        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        lateinit var dialog: AlertDialog
 
         for (item in templates) {
             val card = LinearLayout(this).apply {
@@ -676,7 +671,7 @@ class HostCheckerActivity : AppCompatActivity() {
                     setOnClickListener {
                         dialog.dismiss()
                         returnResult(
-                            type = RESULT_PAYLOAD,
+                            type = RESULT_TYPE_PAYLOAD,
                             host = res.host,
                             port = item.recommendedPort,
                             payload = item.payload,
@@ -800,6 +795,6 @@ class HostCheckerActivity : AppCompatActivity() {
 
         const val RESULT_SNI = "sni"
         const val RESULT_PROXY = "proxy"
-        const val RESULT_PAYLOAD_APPLY = "payload"
+        const val RESULT_TYPE_PAYLOAD = "payload"
     }
 }
