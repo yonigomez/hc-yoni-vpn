@@ -185,5 +185,74 @@
                 app:iconSize="16dp"
                 app:iconTint="@color/bg_primary" />
         </LinearLayout>
+
+        <!-- Gestor de Métodos de Respaldo (Failover) dentro de Payload -->
+        <LinearLayout
+            android:id="@+id/cardPayloadMethods"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/bg_cyber_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/ivPayloadMethodsIcon"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="Métodos"
+                    android:src="@drawable/ic_cloud_server"
+                    app:tint="@color/accent_cyan" />
+
+                <TextView
+                    android:id="@+id/tvPayloadMethodsTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:letterSpacing="0.06"
+                    android:text="MÉTODOS DE RESPALDO (FAILOVER)"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvPayloadMethodsSummary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:text="Si el Método 1 falla, la app cambia automáticamente al Método 2, 3, etc."
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnManagePayloadMethods"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:focusable="true"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Agregar / Editar Métodos (0 respaldos)"
+                android:textColor="@color/accent_green"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                app:cornerRadius="12dp"
+                app:icon="@drawable/ic_cloud_server"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="17dp"
+                app:iconTint="@color/accent_green"
+                app:strokeColor="@color/stroke_subtle" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>
