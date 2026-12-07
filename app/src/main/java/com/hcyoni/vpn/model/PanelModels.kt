@@ -60,7 +60,8 @@ data class PanelServerItem(
     val mobileDataOnly: Boolean = false,
     val blockRoot: Boolean = false,
     val udpgwPort: Int = 7300,
-    val expiryDateMillis: Long = 0L
+    val expiryDateMillis: Long = 0L,
+    val shortCode: String = ""
 ) {
     fun totalMethodsCount(): Int = 1 + fallbackMethods.size
 
@@ -260,112 +261,119 @@ data class PanelSyncResponse(
             val out = mutableListOf<PanelServerItem>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("name", "").trim()
-                if (name.isEmpty()) continue
-
-                val defaultUdpgw = o.optInt("udpgwPort", 7300).coerceIn(1, 65535)
-                var sshHost = o.optString("sshHost", "").trim()
-                var sshPort = o.optInt("sshPort", 22).coerceIn(1, 65535)
-                var proxyHost = o.optString("proxyHost", "").trim()
-                var proxyPort = o.optInt("proxyPort", 80).coerceIn(1, 65535)
-                var useTls = o.optBoolean("useTls", false)
-                var sniHost = o.optString("sniHost", "").trim()
-                var payload = o.optString("payload", VpnConfig.DEFAULT_PAYLOAD)
-
-                val fallbacks = mutableListOf<ServerMethodConfig>()
-
-                // Soporta "methods": [ {Método1}, {Método2}... ] o "fallbackMethods": [ {Método2}... ]
-                val methodsArr = o.optJSONArray("methods")
-                if (methodsArr != null && methodsArr.length() > 0) {
-                    val parsedMethods = mutableListOf<ServerMethodConfig>()
-                    for (mIdx in 0 until methodsArr.length()) {
-                        val mObj = methodsArr.optJSONObject(mIdx) ?: continue
-                        ServerMethodConfig.fromJson(mObj, sshHost, defaultUdpgw)?.let {
-                            parsedMethods.add(it)
-                        }
-                    }
-                    if (parsedMethods.isNotEmpty()) {
-                        if (sshHost.isEmpty()) {
-                            val first = parsedMethods.first()
-                            sshHost = first.sshHost
-                            sshPort = first.sshPort
-                            proxyHost = first.proxyHost
-                            proxyPort = first.proxyPort
-                            useTls = first.useTls
-                            sniHost = first.sniHost
-                            payload = first.payload
-                            fallbacks.addAll(parsedMethods.drop(1))
-                        } else {
-                            for (m in parsedMethods) {
-                                val sameAsPrimary = m.sshHost == sshHost &&
-                                    m.sshPort == sshPort &&
-                                    m.proxyHost == proxyHost &&
-                                    m.proxyPort == proxyPort &&
-                                    m.useTls == useTls &&
-                                    m.sniHost == sniHost &&
-                                    m.payload == payload
-                                if (!sameAsPrimary) fallbacks.add(m)
-                            }
-                        }
-                    }
-                }
-
-                o.optJSONArray("fallbackMethods")?.let { fbArr ->
-                    for (fIdx in 0 until fbArr.length()) {
-                        val fObj = fbArr.optJSONObject(fIdx) ?: continue
-                        ServerMethodConfig.fromJson(fObj, sshHost, defaultUdpgw)?.let { fb ->
-                            if (fallbacks.none { it == fb }) {
-                                fallbacks.add(fb)
-                            }
-                        }
-                    }
-                }
-
-                if (sshHost.isEmpty()) continue
-
-                val rawIcon = o.optString("icon", "🚀").trim().ifBlank { "🚀" }
-                val explicitIconUrl = o.optString("iconUrl", "")
-                    .ifBlank { o.optString("imageUrl", "") }
-                    .ifBlank { o.optString("iconImage", "") }
-                    .trim()
-                val resolvedIconUrl = when {
-                    explicitIconUrl.startsWith("http", ignoreCase = true) -> explicitIconUrl
-                    rawIcon.startsWith("http", ignoreCase = true) -> rawIcon
-                    else -> ""
-                }
-                val resolvedEmoji = if (rawIcon.startsWith("http", ignoreCase = true)) "🌐" else rawIcon
-
-                out.add(
-                    PanelServerItem(
-                        id = o.optString("id", "srv_$i"),
-                        name = name,
-                        description = o.optString("description", "").trim(),
-                        category = o.optString("category", "").trim(),
-                        icon = resolvedEmoji,
-                        iconUrl = resolvedIconUrl,
-                        sshHost = sshHost,
-                        sshPort = sshPort,
-                        proxyHost = proxyHost,
-                        proxyPort = proxyPort,
-                        useTls = useTls,
-                        sniHost = sniHost,
-                        payload = payload,
-                        fallbackMethods = fallbacks,
-                        banner = o.optString("banner", ""),
-                        creatorTag = o.optString("creatorTag", "").trim(),
-                        forceHwidAuth = o.optBoolean("forceHwidAuth", false),
-                        lockPayload = o.optBoolean("lockPayload", true),
-                        lockServerAndProxy = o.optBoolean("lockServerAndProxy", true),
-                        lockCredentials = o.optBoolean("lockCredentials", false),
-                        allowWifiShare = o.optBoolean("allowWifiShare", true),
-                        mobileDataOnly = o.optBoolean("mobileDataOnly", false),
-                        blockRoot = o.optBoolean("blockRoot", false),
-                        udpgwPort = defaultUdpgw,
-                        expiryDateMillis = o.optLong("expiryDateMillis", 0L)
-                    )
-                )
+                parseServerObject(o, i)?.let { out.add(it) }
             }
             return out
+        }
+
+        fun parseServerObject(o: JSONObject, indexFallback: Int = 0): PanelServerItem? {
+            val name = o.optString("name", "").trim()
+            if (name.isEmpty()) return null
+
+            val defaultUdpgw = o.optInt("udpgwPort", 7300).coerceIn(1, 65535)
+            var sshHost = o.optString("sshHost", "").trim()
+            var sshPort = o.optInt("sshPort", 22).coerceIn(1, 65535)
+            var proxyHost = o.optString("proxyHost", "").trim()
+            var proxyPort = o.optInt("proxyPort", 80).coerceIn(1, 65535)
+            var useTls = o.optBoolean("useTls", false)
+            var sniHost = o.optString("sniHost", "").trim()
+            var payload = o.optString("payload", VpnConfig.DEFAULT_PAYLOAD)
+
+            val fallbacks = mutableListOf<ServerMethodConfig>()
+
+            val methodsArr = o.optJSONArray("methods")
+            if (methodsArr != null && methodsArr.length() > 0) {
+                val parsedMethods = mutableListOf<ServerMethodConfig>()
+                for (mIdx in 0 until methodsArr.length()) {
+                    val mObj = methodsArr.optJSONObject(mIdx) ?: continue
+                    ServerMethodConfig.fromJson(mObj, sshHost, defaultUdpgw)?.let {
+                        parsedMethods.add(it)
+                    }
+                }
+                if (parsedMethods.isNotEmpty()) {
+                    if (sshHost.isEmpty()) {
+                        val first = parsedMethods.first()
+                        sshHost = first.sshHost
+                        sshPort = first.sshPort
+                        proxyHost = first.proxyHost
+                        proxyPort = first.proxyPort
+                        useTls = first.useTls
+                        sniHost = first.sniHost
+                        payload = first.payload
+                        fallbacks.addAll(parsedMethods.drop(1))
+                    } else {
+                        for (m in parsedMethods) {
+                            val sameAsPrimary = m.sshHost == sshHost &&
+                                m.sshPort == sshPort &&
+                                m.proxyHost == proxyHost &&
+                                m.proxyPort == proxyPort &&
+                                m.useTls == useTls &&
+                                m.sniHost == sniHost &&
+                                m.payload == payload
+                            if (!sameAsPrimary) fallbacks.add(m)
+                        }
+                    }
+                }
+            }
+
+            o.optJSONArray("fallbackMethods")?.let { fbArr ->
+                for (fIdx in 0 until fbArr.length()) {
+                    val fObj = fbArr.optJSONObject(fIdx) ?: continue
+                    ServerMethodConfig.fromJson(fObj, sshHost, defaultUdpgw)?.let { fb ->
+                        if (fallbacks.none { it == fb }) {
+                            fallbacks.add(fb)
+                        }
+                    }
+                }
+            }
+
+            if (sshHost.isEmpty()) return null
+
+            val rawIcon = o.optString("icon", "🚀").trim().ifBlank { "🚀" }
+            val explicitIconUrl = o.optString("iconUrl", "")
+                .ifBlank { o.optString("imageUrl", "") }
+                .ifBlank { o.optString("iconImage", "") }
+                .trim()
+            val resolvedIconUrl = when {
+                explicitIconUrl.startsWith("http", ignoreCase = true) -> explicitIconUrl
+                rawIcon.startsWith("http", ignoreCase = true) -> rawIcon
+                else -> ""
+            }
+            val resolvedEmoji = if (rawIcon.startsWith("http", ignoreCase = true)) "🌐" else rawIcon
+
+            val shortCode = o.optString("shortCode", "")
+                .ifBlank { o.optString("accessCode", "") }
+                .ifBlank { o.optString("code", "") }
+                .trim()
+
+            return PanelServerItem(
+                id = o.optString("id", "srv_$indexFallback"),
+                name = name,
+                description = o.optString("description", "").trim(),
+                category = o.optString("category", "").trim(),
+                icon = resolvedEmoji,
+                iconUrl = resolvedIconUrl,
+                sshHost = sshHost,
+                sshPort = sshPort,
+                proxyHost = proxyHost,
+                proxyPort = proxyPort,
+                useTls = useTls,
+                sniHost = sniHost,
+                payload = payload,
+                fallbackMethods = fallbacks,
+                banner = o.optString("banner", ""),
+                creatorTag = o.optString("creatorTag", "").trim(),
+                forceHwidAuth = o.optBoolean("forceHwidAuth", false),
+                lockPayload = o.optBoolean("lockPayload", true),
+                lockServerAndProxy = o.optBoolean("lockServerAndProxy", true),
+                lockCredentials = o.optBoolean("lockCredentials", false),
+                allowWifiShare = o.optBoolean("allowWifiShare", true),
+                mobileDataOnly = o.optBoolean("mobileDataOnly", false),
+                blockRoot = o.optBoolean("blockRoot", false),
+                udpgwPort = defaultUdpgw,
+                expiryDateMillis = o.optLong("expiryDateMillis", 0L),
+                shortCode = shortCode
+            )
         }
     }
 }
