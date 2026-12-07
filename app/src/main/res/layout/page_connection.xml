@@ -69,7 +69,7 @@
                 app:strokeWidth="1.2dp" />
         </LinearLayout>
 
-        <!-- Lista de Servidores del Panel con Categorías, Ping y Máx. 3 visibles -->
+        <!-- Lista de Servidores del Panel con Código Corto, Buscador, Categorías y Máx. 3 visibles -->
         <LinearLayout
             android:id="@+id/cardPanelServers"
             android:layout_width="match_parent"
@@ -148,12 +148,116 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
+            <!-- Canjear servidor por Código Corto -->
+            <LinearLayout
+                android:id="@+id/boxShortCodeImport"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_console"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="5dp">
+
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="8dp"
+                    android:contentDescription="Código"
+                    android:src="@drawable/ic_lock"
+                    app:tint="@color/accent_green" />
+
+                <EditText
+                    android:id="@+id/etShortServerCode"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:focusable="true"
+                    android:hint="Código corto de servidor (ej: VIP1)"
+                    android:imeOptions="actionGo"
+                    android:inputType="textCapCharacters|textNoSuggestions"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:textColor="@color/accent_green"
+                    android:textColorHint="@color/text_secondary"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRedeemServerCode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:focusable="true"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="Importar"
+                    android:textColor="@color/bg_primary"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    app:backgroundTint="@color/accent_green"
+                    app:cornerRadius="9dp" />
+            </LinearLayout>
+
+            <!-- Buscador rápido de servidores -->
+            <LinearLayout
+                android:id="@+id/boxSearchPanelServers"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginBottom="9dp"
+                android:background="@drawable/bg_console"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp">
+
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="8dp"
+                    android:contentDescription="Buscar"
+                    android:src="@drawable/ic_browser"
+                    app:tint="@color/accent_cyan" />
+
+                <EditText
+                    android:id="@+id/etSearchPanelServers"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:focusable="true"
+                    android:hint="Buscar servidor (ej: juegos, cloufare...)"
+                    android:imeOptions="actionSearch"
+                    android:inputType="textNoSuggestions"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_secondary"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    android:id="@+id/btnClearServerSearch"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:clickable="true"
+                    android:contentDescription="Limpiar búsqueda"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="✕"
+                    android:textColor="@color/accent_amber"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
+
             <!-- Categorías horizontales -->
             <HorizontalScrollView
                 android:id="@+id/hsvServerCategories"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
+                android:layout_marginBottom="10dp"
                 android:scrollbars="none">
 
                 <LinearLayout
@@ -162,58 +266,6 @@
                     android:layout_height="wrap_content"
                     android:orientation="horizontal" />
             </HorizontalScrollView>
-
-            <!-- Barra rápida de Ping y Auto-Selección -->
-            <LinearLayout
-                android:id="@+id/rowPanelPingActions"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnMeasurePing"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:focusable="true"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="Medir Ping"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold"
-                    app:cornerRadius="10dp"
-                    app:icon="@drawable/ic_bolt"
-                    app:iconGravity="textStart"
-                    app:iconPadding="4dp"
-                    app:iconSize="15dp"
-                    app:iconTint="@color/accent_cyan"
-                    app:strokeColor="@color/stroke_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnFastestServer"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_weight="1.15"
-                    android:focusable="true"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="Elegir más rápido"
-                    android:textColor="@color/accent_green"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold"
-                    app:cornerRadius="10dp"
-                    app:icon="@drawable/ic_cloud_server"
-                    app:iconGravity="textStart"
-                    app:iconPadding="4dp"
-                    app:iconSize="15dp"
-                    app:iconTint="@color/accent_green"
-                    app:strokeColor="@color/stroke_subtle" />
-            </LinearLayout>
 
             <!-- Contenedor deslizable limitado a 3 tarjetas visibles -->
             <ScrollView
@@ -238,7 +290,7 @@
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:paddingVertical="18dp"
-                android:text="No hay servidores en esta categoría. Toca Actualizar o cambia de categoría."
+                android:text="No se encontraron servidores con ese criterio."
                 android:textColor="@color/text_secondary"
                 android:textSize="12.5sp"
                 android:visibility="gone" />
