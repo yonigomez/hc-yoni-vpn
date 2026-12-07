@@ -5,10 +5,12 @@ import com.hcyoni.vpn.model.PanelServerItem
 import com.hcyoni.vpn.model.PanelSyncResponse
 import com.hcyoni.vpn.model.PanelTheme
 import com.hcyoni.vpn.model.VpnConfig
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 object PanelRepository {
 
@@ -33,6 +35,17 @@ object PanelRepository {
         val response: PanelSyncResponse,
         val changed: Boolean
     )
+
+    sealed class CodeRedeemResult {
+        data class Success(
+            val server: PanelServerItem,
+            val customConfig: VpnConfig?,
+            val isPublicPanelServer: Boolean,
+            val latestPanel: PanelSyncResponse? = null
+        ) : CodeRedeemResult()
+
+        data class Failure(val message: String) : CodeRedeemResult()
+    }
 
     val BUILTIN_THEMES: List<PanelTheme> = listOf(
         PanelTheme(
@@ -189,6 +202,137 @@ object PanelRepository {
     @Suppress("UNUSED_PARAMETER")
     fun syncFromPanel(context: Context, baseUrl: String = ""): PanelSyncResponse? {
         return syncFromPanelLive(context)?.response
+    }
+
+    fun redeemServerByCode(
+        context: Context,
+        rawCode: String,
+        currentConfig: VpnConfig
+    ): CodeRedeemResult {
+        val cleanCode = rawCode.trim()
+        if (cleanCode.isEmpty()) {
+            return CodeRedeemResult.Failure("Ingresa el código corto del servidor")
+        }
+
+        val encoded = URLEncoder.encode(cleanCode, "UTF-8")
+        val endpoint = "${buildPanelBaseUrl()}/api/public/server-code/$encoded"
+        var conn: HttpURLConnection? = null
+        var explicitErrorFromServer: String? = null
+
+        try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2_800
+                readTimeout = 3_500
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("User-Agent", "HC-YONI-Android")
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(body)
+                if (!root.optBoolean("ok", true)) {
+                    val err = root.optString("error", "")
+                        .ifBlank { root.optString("message", "Código inválido o vencido") }
+                    return CodeRedeemResult.Failure(err)
+                }
+
+                val srvObj = root.optJSONObject("server") ?: root
+                val srv = PanelSyncResponse.parseServerObject(srvObj, 0)
+                if (srv != null) {
+                    val latestPanel = syncFromPanelLive(context)?.response ?: loadCached(context)
+                    val customUser = root.optString("username", "").trim()
+                    val customPass = root.optString("password", "")
+                    val customPrivKey = root.optString("privateKey", "")
+                    val customLockedHwid = root.optString("lockedHwid", "").trim()
+                    val customExpiry = root.optLong("expiryDateMillis", 0L).takeIf { it > 0L }
+                        ?: srv.expiryDateMillis
+                    val customBanner = root.optString("banner", "").ifBlank { srv.banner }
+                    val isPrivate = root.optBoolean("isPrivate", false) ||
+                        root.optBoolean("hiddenFromPublicList", false)
+                    val existsInPublic = latestPanel.servers.any { it.id == srv.id }
+
+                    val hasPerCodeOverrides = customUser.isNotEmpty() ||
+                        customPass.isNotEmpty() ||
+                        customPrivKey.isNotEmpty() ||
+                        customLockedHwid.isNotEmpty() ||
+                        isPrivate ||
+                        !existsInPublic
+
+                    return if (hasPerCodeOverrides) {
+                        val effectiveCreator = srv.creatorTag
+                            .ifBlank { latestPanel.creatorTag }
+                            .ifBlank { currentConfig.creatorTag }
+                        val customCfg = srv.toVpnConfig(currentConfig).copy(
+                            usePanelMode = false,
+                            selectedPanelServerId = "",
+                            username = if (srv.forceHwidAuth) "" else customUser,
+                            password = if (srv.forceHwidAuth) "" else customPass,
+                            privateKey = if (srv.forceHwidAuth) "" else customPrivKey,
+                            useHwidWhenEmpty = true,
+                            lockPayload = true,
+                            lockServerAndProxy = true,
+                            lockCredentials = srv.forceHwidAuth || srv.lockCredentials || customUser.isNotEmpty(),
+                            lockedHwid = customLockedHwid,
+                            expiryDateMillis = customExpiry,
+                            configNote = customBanner,
+                            creatorTag = effectiveCreator
+                        )
+                        CodeRedeemResult.Success(
+                            server = srv,
+                            customConfig = customCfg,
+                            isPublicPanelServer = false,
+                            latestPanel = latestPanel
+                        )
+                    } else {
+                        CodeRedeemResult.Success(
+                            server = srv,
+                            customConfig = null,
+                            isPublicPanelServer = true,
+                            latestPanel = latestPanel
+                        )
+                    }
+                }
+            } else if (code in listOf(400, 403, 410)) {
+                val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                explicitErrorFromServer = try {
+                    val errObj = JSONObject(errBody)
+                    errObj.optString("error", "").ifBlank { errObj.optString("message", "") }
+                } catch (_: Exception) {
+                    ""
+                }.ifBlank { "Código vencido o no autorizado" }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+
+        if (!explicitErrorFromServer.isNullOrBlank()) {
+            return CodeRedeemResult.Failure(explicitErrorFromServer)
+        }
+
+        val freshPanel = syncFromPanelLive(context)?.response ?: loadCached(context)
+        val matched = freshPanel.servers.firstOrNull {
+            it.shortCode.equals(cleanCode, ignoreCase = true) ||
+                it.id.equals(cleanCode, ignoreCase = true) ||
+                it.name.equals(cleanCode, ignoreCase = true)
+        }
+
+        return if (matched != null) {
+            CodeRedeemResult.Success(
+                server = matched,
+                customConfig = null,
+                isPublicPanelServer = true,
+                latestPanel = freshPanel
+            )
+        } else {
+            CodeRedeemResult.Failure("No se encontró ningún servidor con el código '$cleanCode'")
+        }
     }
 
     fun loadCached(context: Context): PanelSyncResponse {
