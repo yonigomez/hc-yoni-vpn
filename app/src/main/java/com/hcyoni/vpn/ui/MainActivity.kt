@@ -32,6 +32,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.animation.LinearInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -76,7 +78,6 @@ import com.hcyoni.vpn.model.VpnState
 import com.hcyoni.vpn.util.BatteryAndSystemHelper
 import com.hcyoni.vpn.util.PanelNotificationHelper
 import com.hcyoni.vpn.util.SecurityAndDeviceHelper
-import com.hcyoni.vpn.util.ServerPingHelper
 import com.hcyoni.vpn.vpn.HcYoniVpnService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +110,7 @@ class MainActivity : AppCompatActivity() {
     private var myHwid: String = ""
     private var lastBannerContent = ""
     private var selectedServerCategory: String = "Todos"
+    private var serverSearchQuery: String = ""
 
     private var activePrimaryColor: Int = Color.CYAN
     private var activeSecondaryColor: Int = Color.GREEN
@@ -128,11 +130,6 @@ class MainActivity : AppCompatActivity() {
     private var isManualRefreshAnimating = false
     private var pendingBatteryPromptOnStart = false
     private var tvFocusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
-
-    private val serverLatencies = mutableMapOf<String, Long>()
-    private var isPingingServers = false
-    private var pingJob: Job? = null
-    private var autoPingTriggeredOnce = false
     private var lastShownAuthErrorKey = ""
 
     private var pendingExportConfig: VpnConfig? = null
@@ -167,6 +164,57 @@ class MainActivity : AppCompatActivity() {
         val allowBat = pendingBatteryPromptOnStart
         pendingBatteryPromptOnStart = false
         prepareAndStartVpn(allowBatteryPrompt = allowBat)
+    }
+
+    private val hostCheckerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode != RESULT_OK) return@registerForActivityResult
+        val data = res.data ?: return@registerForActivityResult
+        val type = data.getStringExtra(HostCheckerActivity.RESULT_TYPE).orEmpty()
+        val host = data.getStringExtra(HostCheckerActivity.RESULT_HOST).orEmpty()
+        val port = data.getIntExtra(HostCheckerActivity.RESULT_PORT, 80)
+        val payload = data.getStringExtra(HostCheckerActivity.RESULT_PAYLOAD).orEmpty()
+        val useTls = data.getBooleanExtra(HostCheckerActivity.RESULT_USE_TLS, false)
+
+        val current = collectConfigFromUi()
+        when (type) {
+            HostCheckerActivity.RESULT_SNI -> {
+                if (!current.lockServerAndProxy && !current.usePanelMode && host.isNotBlank()) {
+                    val updated = current.copy(useTls = true, sniHost = host)
+                    ConfigStore.saveConfig(this, updated)
+                    applyConfigToUi(updated)
+                    switchToConnectionTab()
+                    showMsg("SNI aplicado: $host")
+                }
+            }
+            HostCheckerActivity.RESULT_PROXY -> {
+                val canProxy = (!current.lockServerAndProxy || current.unlockProxy) && !current.usePanelMode
+                if (canProxy && host.isNotBlank()) {
+                    val updated = current.copy(proxyHost = host, proxyPort = port)
+                    ConfigStore.saveConfig(this, updated)
+                    applyConfigToUi(updated)
+                    switchToConnectionTab()
+                    showMsg("Proxy aplicado: $host:$port")
+                }
+            }
+            HostCheckerActivity.RESULT_TYPE_PAYLOAD -> {
+                if (!current.lockPayload && !current.usePanelMode && payload.isNotBlank()) {
+                    var updated = current.copy(payload = payload)
+                    if (!current.lockServerAndProxy) {
+                        if (useTls) {
+                            updated = updated.copy(useTls = true, sniHost = updated.sniHost.ifBlank { host })
+                        } else if (updated.useTls) {
+                            updated = updated.copy(useTls = false)
+                        }
+                    }
+                    ConfigStore.saveConfig(this, updated)
+                    applyConfigToUi(updated)
+                    switchToPayloadTab()
+                    showMsg("Payload aplicado desde Buscador Pro")
+                }
+            }
+        }
     }
 
     private val importLauncher = registerForActivityResult(
@@ -219,7 +267,7 @@ class MainActivity : AppCompatActivity() {
         initSwipePages()
         initPayloadControls()
         initHostAutoParser()
-        initPanelServersScrollTouch()
+        initPanelServersTouchAndSearch()
         initClickEvents()
         initTvNavigationHooks()
 
@@ -261,9 +309,6 @@ class MainActivity : AppCompatActivity() {
 
         if (tvAutoOn) {
             triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = false)
-        } else if (initialConfig.usePanelMode && panelData.servers.isNotEmpty() && !isVpnActiveNow() && !autoPingTriggeredOnce) {
-            autoPingTriggeredOnce = true
-            measurePanelServersPing(forceRefresh = false, autoPickFastest = false, silent = true)
         }
 
         refreshPanelDataFromNetwork(silent = true, forceUiRefresh = false)
@@ -314,7 +359,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        pingJob?.cancel()
         stopRefreshButtonAnimation()
         TvModeHelper.detachWindowFocusHighlighter(window, tvFocusListener)
         tvFocusListener = null
@@ -488,8 +532,8 @@ class MainActivity : AppCompatActivity() {
 
         binding.cardMainStatus.background = GradientDrawable().apply {
             cornerRadius = 22f * density
-            setColor(Color.argb(188, 10, 18, 36))
-            setStroke((1.2f * density).toInt(), withAlpha(primary, 115))
+            setColor(Color.argb(195, 10, 18, 36))
+            setStroke((1.3f * density).toInt(), withAlpha(primary, 130))
         }
 
         binding.drawerLogoFrame.background = GradientDrawable().apply {
@@ -504,7 +548,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnDrawerCopyHwid.iconTint = ColorStateList.valueOf(primary)
         binding.btnDrawerCopyHwid.strokeColor = ColorStateList.valueOf(withAlpha(primary, 90))
 
-        val subtleStroke = ColorStateList.valueOf(withAlpha(primary, 75))
+        val subtleStroke = ColorStateList.valueOf(withAlpha(primary, 80))
         listOf(
             binding.btnDrawerStore,
             binding.btnDrawerThemes,
@@ -532,18 +576,8 @@ class MainActivity : AppCompatActivity() {
             setColor(Color.parseColor("#B30A1120"))
             setStroke((1.1f * density).toInt(), withAlpha(secondary, 125))
         }
-
-        connBinding.btnMeasurePing.strokeColor = subtleStroke
-        connBinding.btnMeasurePing.setTextColor(primary)
-        connBinding.btnMeasurePing.iconTint = ColorStateList.valueOf(primary)
-
-        connBinding.btnFastestServer.strokeColor = ColorStateList.valueOf(withAlpha(secondary, 95))
-        connBinding.btnFastestServer.setTextColor(secondary)
-        connBinding.btnFastestServer.iconTint = ColorStateList.valueOf(secondary)
-
-        connBinding.btnOpenHostChecker.strokeColor = subtleStroke
-        connBinding.btnOpenHostChecker.setTextColor(primary)
-        connBinding.btnOpenHostChecker.iconTint = ColorStateList.valueOf(primary)
+        connBinding.btnRedeemServerCode.backgroundTintList = ColorStateList.valueOf(secondary)
+        connBinding.btnRedeemServerCode.setTextColor(ContextCompat.getColor(this, R.color.bg_primary))
 
         connBinding.ivSectionSshIcon.imageTintList = ColorStateList.valueOf(primary)
         connBinding.tvSectionSshTitle.setTextColor(primary)
@@ -552,6 +586,12 @@ class MainActivity : AppCompatActivity() {
         connBinding.btnServerGuide.setTextColor(primary)
         connBinding.btnServerGuide.iconTint = ColorStateList.valueOf(primary)
         connBinding.btnServerGuide.strokeColor = subtleStroke
+
+        payloadBinding.ivPayloadMethodsIcon.imageTintList = ColorStateList.valueOf(primary)
+        payloadBinding.tvPayloadMethodsTitle.setTextColor(primary)
+        payloadBinding.btnManagePayloadMethods.setTextColor(secondary)
+        payloadBinding.btnManagePayloadMethods.iconTint = ColorStateList.valueOf(secondary)
+        payloadBinding.btnManagePayloadMethods.strokeColor = ColorStateList.valueOf(withAlpha(secondary, 100))
 
         drawState(VpnStateBus.state.value, VpnStateBus.statusMessage.value)
     }
@@ -631,103 +671,60 @@ class MainActivity : AppCompatActivity() {
         connBinding.btnRefreshPanelServers.isEnabled = true
     }
 
-    private fun measurePanelServersPing(
-        forceRefresh: Boolean,
-        autoPickFastest: Boolean,
-        silent: Boolean
-    ) {
-        val allServers = panelData.servers
-        if (allServers.isEmpty()) {
-            if (!silent) showMsg("No hay servidores del Panel cargados todavía")
+    private fun redeemShortCode() {
+        val rawCode = connBinding.etShortServerCode.text?.toString()?.trim().orEmpty()
+        if (rawCode.isEmpty()) {
+            showMsg("Ingresa el código corto de tu servidor")
             return
         }
 
-        val candidates = if (selectedServerCategory.equals("Todos", ignoreCase = true)) {
-            allServers
-        } else {
-            allServers.filter { it.effectiveCategory().equals(selectedServerCategory, ignoreCase = true) }
-                .ifEmpty { allServers }
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(connBinding.etShortServerCode.windowToken, 0)
+        } catch (_: Exception) {
         }
 
-        if (isVpnActiveNow()) {
-            if (autoPickFastest) {
-                val cachedFastest = ServerPingHelper.findFastestServer(candidates, serverLatencies)
-                if (cachedFastest != null) {
-                    onPanelServerClicked(cachedFastest)
-                    val ms = serverLatencies[cachedFastest.id] ?: 0L
-                    showMsg("⚡ Más rápido: ${cachedFastest.name} ($ms ms)")
-                    return
-                }
-            }
-            if (!silent) {
-                showMsg("Desconecta la VPN primero para medir el ping directo real")
-            }
-            return
-        }
+        connBinding.btnRedeemServerCode.isEnabled = false
+        connBinding.btnRedeemServerCode.text = "..."
 
-        if (autoPickFastest && !forceRefresh && candidates.all { serverLatencies.containsKey(it.id) }) {
-            val fastest = ServerPingHelper.findFastestServer(candidates, serverLatencies)
-            if (fastest != null) {
-                onPanelServerClicked(fastest)
-                val ms = serverLatencies[fastest.id] ?: 0L
-                showMsg("⚡ Más rápido: ${fastest.name} ($ms ms)")
-                return
-            }
-        }
-
-        pingJob?.cancel()
-        isPingingServers = true
-        connBinding.btnMeasurePing.isEnabled = false
-        connBinding.btnMeasurePing.text = "Midiendo..."
-        if (forceRefresh) {
-            serverLatencies.clear()
-            ServerPingHelper.clearCache()
-        }
-        if (activeConfig.usePanelMode) {
-            renderPanelServersSection(activeConfig, resetScroll = false)
-        }
-
-        pingJob = lifecycleScope.launch {
+        lifecycleScope.launch {
             try {
-                val results = ServerPingHelper.measureAllServers(
-                    servers = allServers,
-                    timeoutMs = 2_400,
-                    forceRefresh = forceRefresh
-                ) { serverId, pingMs ->
-                    runOnUiThread {
-                        serverLatencies[serverId] = pingMs
-                        if (activeConfig.usePanelMode) {
-                            renderPanelServersSection(activeConfig, resetScroll = false)
+                val current = collectConfigFromUi()
+                val res = withContext(Dispatchers.IO) {
+                    PanelRepository.redeemServerByCode(this@MainActivity, rawCode, current)
+                }
+                when (res) {
+                    is PanelRepository.CodeRedeemResult.Failure -> {
+                        showAlertTvReady(
+                            MaterialAlertDialogBuilder(this@MainActivity)
+                                .setTitle("Código de servidor")
+                                .setMessage(res.message)
+                                .setPositiveButton("Entendido", null)
+                        )
+                    }
+                    is PanelRepository.CodeRedeemResult.Success -> {
+                        res.latestPanel?.let { panelData = it }
+                        connBinding.etShortServerCode.setText("")
+                        userDisconnectedManually = false
+
+                        val custom = res.customConfig
+                        if (custom != null) {
+                            ConfigStore.saveConfig(this@MainActivity, custom)
+                            applyConfigToUi(custom)
+                            if (isVpnActiveNow()) {
+                                sendSwitchServerToService(custom)
+                                showMsg("✅ Código canjeado: conectando a '${res.server.name}'")
+                            } else {
+                                showMsg("✅ Servidor '${res.server.name}' importado por código")
+                            }
+                        } else {
+                            onPanelServerClicked(res.server)
                         }
                     }
                 }
-                serverLatencies.putAll(results)
-                isPingingServers = false
-                connBinding.btnMeasurePing.isEnabled = true
-                connBinding.btnMeasurePing.text = "Medir Ping"
-                if (activeConfig.usePanelMode) {
-                    renderPanelServersSection(activeConfig, resetScroll = false)
-                }
-
-                if (autoPickFastest) {
-                    val fastest = ServerPingHelper.findFastestServer(candidates, serverLatencies)
-                    if (fastest != null) {
-                        val ms = serverLatencies[fastest.id] ?: 0L
-                        onPanelServerClicked(fastest)
-                        showMsg("⚡ Servidor más rápido: ${fastest.name} ($ms ms)")
-                    } else {
-                        showMsg("Ningún servidor respondió al ping en esta red")
-                    }
-                } else if (!silent) {
-                    val alive = results.values.count { it > 0L }
-                    showMsg("Ping medido ($alive/${results.size} activos)")
-                }
-            } catch (ce: CancellationException) {
-                throw ce
             } finally {
-                isPingingServers = false
-                connBinding.btnMeasurePing.isEnabled = true
-                connBinding.btnMeasurePing.text = "Medir Ping"
+                connBinding.btnRedeemServerCode.isEnabled = true
+                connBinding.btnRedeemServerCode.text = "Importar"
             }
         }
     }
@@ -809,13 +806,6 @@ class MainActivity : AppCompatActivity() {
                             .ifBlank { "by: Yoni Gómez" }
                     }
 
-                    if (!silent && !isVpnActiveNow() && fresh.servers.isNotEmpty()) {
-                        measurePanelServersPing(forceRefresh = true, autoPickFastest = false, silent = true)
-                    } else if (!autoPingTriggeredOnce && !isVpnActiveNow() && fresh.servers.isNotEmpty() && activeConfig.usePanelMode) {
-                        autoPingTriggeredOnce = true
-                        measurePanelServersPing(forceRefresh = false, autoPickFastest = false, silent = true)
-                    }
-
                     if (ConfigStore.isTvModeEnabled(this@MainActivity)) {
                         triggerAutoConnectForTvIfReady(askVpnPermissionIfNeeded = false)
                     }
@@ -866,24 +856,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun openHostChecker() {
         val current = collectConfigFromUi()
-        SaveAndDialogsHelper.showHostCheckerDialog(this, current) { host, port, asSni ->
-            if (asSni) {
-                if (!current.lockServerAndProxy && !current.usePanelMode) {
-                    val updated = current.copy(useTls = true, sniHost = host)
-                    ConfigStore.saveConfig(this, updated)
-                    applyConfigToUi(updated)
-                    showMsg("SNI aplicado: $host")
-                }
-            } else {
-                val canProxy = (!current.lockServerAndProxy || current.unlockProxy) && !current.usePanelMode
-                if (canProxy) {
-                    val updated = current.copy(proxyHost = host, proxyPort = port)
-                    ConfigStore.saveConfig(this, updated)
-                    applyConfigToUi(updated)
-                    showMsg("Proxy aplicado: $host:$port")
-                }
-            }
+        val intent = Intent(this, HostCheckerActivity::class.java).apply {
+            putExtra(HostCheckerActivity.EXTRA_CAN_EDIT_SERVER, !current.lockServerAndProxy && !current.usePanelMode)
+            putExtra(HostCheckerActivity.EXTRA_CAN_EDIT_PROXY, (!current.lockServerAndProxy || current.unlockProxy) && !current.usePanelMode)
+            putExtra(HostCheckerActivity.EXTRA_CAN_EDIT_PAYLOAD, !current.lockPayload && !current.usePanelMode)
         }
+        hostCheckerLauncher.launch(intent)
     }
 
     private fun openSmartRenewalDialog(customTitle: String? = null, customMessage: String? = null) {
@@ -1063,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun initPanelServersScrollTouch() {
+    private fun initPanelServersTouchAndSearch() {
         var downX = 0f
         var downY = 0f
         connBinding.scrollPanelServers.setOnTouchListener { v, event ->
@@ -1091,32 +1069,77 @@ class MainActivity : AppCompatActivity() {
             }
             false
         }
+
+        connBinding.hsvServerCategories.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    if (v.canScrollHorizontally(-1) || v.canScrollHorizontally(1)) {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
+
+        connBinding.etSearchPanelServers.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val query = s?.toString()?.trim().orEmpty()
+                connBinding.btnClearServerSearch.visibility = if (query.isEmpty()) View.GONE else View.VISIBLE
+                if (query != serverSearchQuery) {
+                    serverSearchQuery = query
+                    renderPanelServersSection(activeConfig, resetScroll = true)
+                }
+            }
+        })
+
+        connBinding.btnClearServerSearch.setOnClickListener {
+            connBinding.etSearchPanelServers.setText("")
+        }
     }
 
     private fun renderPanelServersSection(config: VpnConfig, resetScroll: Boolean) {
         val allServers = panelData.servers
+        connBinding.boxShortCodeImport.visibility = View.VISIBLE
+
         if (allServers.isEmpty()) {
+            connBinding.boxSearchPanelServers.visibility = View.GONE
             connBinding.hsvServerCategories.visibility = View.GONE
-            connBinding.rowPanelPingActions.visibility = View.GONE
             connBinding.scrollPanelServers.visibility = View.GONE
             connBinding.tvPanelServersEmpty.visibility = View.VISIBLE
-            connBinding.tvPanelServersEmpty.text = "No hay servidores disponibles todavía. Toca Actualizar."
-            connBinding.tvSelectedPanelServer.text = "Sin servidores disponibles por el momento"
+            connBinding.tvPanelServersEmpty.text = "No hay servidores públicos todavía. Usa un Código Corto arriba o toca Actualizar."
+            connBinding.tvSelectedPanelServer.text = "Sin servidores públicos por el momento"
             return
         }
 
+        connBinding.boxSearchPanelServers.visibility = View.VISIBLE
         val categories = panelData.resolvedCategories()
         val matchedCategory = categories.firstOrNull { it.equals(selectedServerCategory, ignoreCase = true) }
         selectedServerCategory = matchedCategory ?: "Todos"
 
         connBinding.hsvServerCategories.visibility = View.VISIBLE
-        connBinding.rowPanelPingActions.visibility = View.VISIBLE
         renderServerCategoryChips(categories)
 
-        val filteredServers = if (selectedServerCategory.equals("Todos", ignoreCase = true)) {
+        val categoryFiltered = if (selectedServerCategory.equals("Todos", ignoreCase = true)) {
             allServers
         } else {
             allServers.filter { it.effectiveCategory().equals(selectedServerCategory, ignoreCase = true) }
+        }
+
+        val queryLower = serverSearchQuery.lowercase(Locale.getDefault())
+        val filteredServers = if (queryLower.isEmpty()) {
+            categoryFiltered
+        } else {
+            categoryFiltered.filter { srv ->
+                srv.name.lowercase(Locale.getDefault()).contains(queryLower) ||
+                    srv.description.lowercase(Locale.getDefault()).contains(queryLower) ||
+                    srv.effectiveCategory().lowercase(Locale.getDefault()).contains(queryLower) ||
+                    srv.shortCode.lowercase(Locale.getDefault()).contains(queryLower)
+            }
         }
 
         val activeMatched = allServers.firstOrNull { it.id == config.selectedPanelServerId }
@@ -1134,8 +1157,11 @@ class MainActivity : AppCompatActivity() {
         if (filteredServers.isEmpty()) {
             connBinding.scrollPanelServers.visibility = View.GONE
             connBinding.tvPanelServersEmpty.visibility = View.VISIBLE
-            connBinding.tvPanelServersEmpty.text =
+            connBinding.tvPanelServersEmpty.text = if (queryLower.isNotEmpty()) {
+                "No se encontró '$serverSearchQuery' en '$selectedServerCategory'."
+            } else {
                 "No hay servidores en '$selectedServerCategory'. Toca Actualizar o cambia de categoría."
+            }
             return
         }
 
@@ -1146,9 +1172,7 @@ class MainActivity : AppCompatActivity() {
             context = this,
             container = connBinding.llPanelServersList,
             servers = filteredServers,
-            selectedId = config.selectedPanelServerId,
-            latencies = serverLatencies,
-            isPinging = isPingingServers
+            selectedId = config.selectedPanelServerId
         ) { chosen -> onPanelServerClicked(chosen) }
 
         adjustPanelServersScrollHeight(filteredServers.size)
@@ -1387,17 +1411,19 @@ class MainActivity : AppCompatActivity() {
         connBinding.btnRefreshPanelServers.setOnClickListener {
             refreshPanelDataFromNetwork(silent = false, forceUiRefresh = true)
         }
-        connBinding.btnMeasurePing.setOnClickListener {
-            measurePanelServersPing(forceRefresh = true, autoPickFastest = false, silent = false)
+        connBinding.btnRedeemServerCode.setOnClickListener {
+            redeemShortCode()
         }
-        connBinding.btnFastestServer.setOnClickListener {
-            measurePanelServersPing(forceRefresh = false, autoPickFastest = true, silent = false)
+        connBinding.etShortServerCode.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                redeemShortCode()
+                true
+            } else {
+                false
+            }
         }
         connBinding.btnServerGuide.setOnClickListener {
             SaveAndDialogsHelper.showServersGuideDialog(this)
-        }
-        connBinding.btnOpenHostChecker.setOnClickListener {
-            openHostChecker()
         }
 
         binding.btnDrawerCopyHwid.setOnClickListener {
@@ -1569,6 +1595,20 @@ class MainActivity : AppCompatActivity() {
             applyConfigToUi(cfg)
             showMsg("Configuración guardada")
         }
+        payloadBinding.btnManagePayloadMethods.setOnClickListener {
+            if (activeConfig.usePanelMode || activeConfig.lockPayload || activeConfig.lockServerAndProxy) {
+                showMsg("Los métodos de un servidor del Panel o protegido no se pueden modificar aquí")
+                return@setOnClickListener
+            }
+            val current = collectConfigFromUi()
+            SaveAndDialogsHelper.showBackupMethodsDialog(this, current) { updatedMethods ->
+                val updated = current.copy(fallbackMethods = updatedMethods)
+                ConfigStore.saveConfig(this, updated)
+                applyConfigToUi(updated)
+                showMsg("Métodos guardados (${updatedMethods.size} respaldo/s)")
+            }
+        }
+
         logsBinding.btnCopyLogs.setOnClickListener {
             copyClipboard("HC YONI Logs", logsBinding.tvLogs.text?.toString().orEmpty(), "Registro copiado")
         }
@@ -1680,6 +1720,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchToConnectionTab() {
         val idx = tabPages.indexOfFirst { it.id == ID_CONN }.coerceAtLeast(0)
+        binding.viewPager.setCurrentItem(idx, true)
+    }
+
+    private fun switchToPayloadTab() {
+        val idx = tabPages.indexOfFirst { it.id == ID_PAYLOAD }.coerceAtLeast(0)
         binding.viewPager.setCurrentItem(idx, true)
     }
 
@@ -1925,6 +1970,45 @@ class MainActivity : AppCompatActivity() {
         payloadBinding.chipPresetDirectSplit.isEnabled = payEditable
         payloadBinding.chipPresetSslWs.isEnabled = payEditable
         payloadBinding.chipPresetProxyConnect.isEnabled = payEditable
+
+        val totalMethods = 1 + config.fallbackMethods.size
+        val fbCount = config.fallbackMethods.size
+        when {
+            config.usePanelMode -> {
+                payloadBinding.tvPayloadMethodsSummary.text = if (totalMethods > 1) {
+                    "Este servidor del Panel incluye $totalMethods métodos con cambio automático (Failover)."
+                } else {
+                    "Este servidor del Panel usa 1 método principal."
+                }
+                payloadBinding.btnManagePayloadMethods.isEnabled = false
+                payloadBinding.btnManagePayloadMethods.alpha = 0.65f
+                payloadBinding.btnManagePayloadMethods.text = "Métodos del Panel ($totalMethods)"
+            }
+            config.lockPayload || config.lockServerAndProxy -> {
+                payloadBinding.tvPayloadMethodsSummary.text = if (totalMethods > 1) {
+                    "Archivo protegido con $totalMethods métodos automáticos (Principal + $fbCount respaldo/s)."
+                } else {
+                    "Configuración protegida por el creador."
+                }
+                payloadBinding.btnManagePayloadMethods.isEnabled = false
+                payloadBinding.btnManagePayloadMethods.alpha = 0.65f
+                payloadBinding.btnManagePayloadMethods.text = "Métodos protegidos ($totalMethods)"
+            }
+            else -> {
+                payloadBinding.tvPayloadMethodsSummary.text = if (fbCount > 0) {
+                    "Tienes 1 método principal + $fbCount método(s) de respaldo activos (Failover automático)."
+                } else {
+                    "Si el Método 1 falla, la app cambia automáticamente al Método 2, 3, etc."
+                }
+                payloadBinding.btnManagePayloadMethods.isEnabled = true
+                payloadBinding.btnManagePayloadMethods.alpha = 1.0f
+                payloadBinding.btnManagePayloadMethods.text = if (fbCount == 0) {
+                    "Agregar / Editar Métodos (0 respaldos)"
+                } else {
+                    "Editar Métodos de Respaldo ($fbCount activo/s)"
+                }
+            }
+        }
 
         updateFileBannerTab(config.configNote.trim())
     }
