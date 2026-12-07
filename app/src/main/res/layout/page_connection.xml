@@ -553,7 +553,6 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
                 android:orientation="horizontal">
 
                 <com.google.android.material.textfield.TextInputLayout
@@ -602,26 +601,6 @@
                         android:textSize="14sp" />
                 </com.google.android.material.textfield.TextInputLayout>
             </LinearLayout>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOpenHostChecker"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="40dp"
-                android:focusable="true"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:text="Buscador Pro de Host / CDN (CF / CFront)"
-                android:textColor="@color/accent_cyan"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                app:cornerRadius="12dp"
-                app:icon="@drawable/ic_browser"
-                app:iconGravity="textStart"
-                app:iconPadding="6dp"
-                app:iconSize="16dp"
-                app:iconTint="@color/accent_cyan"
-                app:strokeColor="@color/stroke_subtle" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
