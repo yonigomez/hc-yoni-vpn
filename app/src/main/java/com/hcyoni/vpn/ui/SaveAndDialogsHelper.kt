@@ -3,8 +3,6 @@ package com.hcyoni.vpn.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DatePickerDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -34,11 +32,9 @@ import android.webkit.WebViewClient
 import android.widget.BaseAdapter
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -59,11 +55,8 @@ import com.hcyoni.vpn.model.ServerMethodConfig
 import com.hcyoni.vpn.model.VpnConfig
 import com.hcyoni.vpn.ssh.WifiShareProxyServer
 import com.hcyoni.vpn.util.BatteryAndSystemHelper
-import com.hcyoni.vpn.util.HostCheckerHelper
 import com.hcyoni.vpn.util.SecurityAndDeviceHelper
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -85,10 +78,6 @@ object SaveAndDialogsHelper {
         val packageName: String,
         val icon: Drawable
     )
-
-    private enum class HostFilterMode {
-        ALL, CDN, CLOUDFLARE, CLOUDFRONT, ALIVE
-    }
 
     private fun showDialogTvReady(context: Context, builder: MaterialAlertDialogBuilder): AlertDialog {
         val dialog = builder.create()
@@ -120,536 +109,6 @@ object SaveAndDialogsHelper {
 
     private fun withAlpha(color: Int, alpha: Int): Int {
         return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
-    }
-
-    private fun copyTextWithToast(context: Context, label: String, text: String, feedback: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
-    }
-
-    fun showHostCheckerDialog(
-        activity: AppCompatActivity,
-        currentConfig: VpnConfig,
-        onApplyHost: (host: String, port: Int, asSni: Boolean) -> Unit
-    ) {
-        val density = activity.resources.displayMetrics.density
-        val (primaryAccent, secondaryAccent) = resolveThemeAccents(activity)
-        val txtPrimary = ContextCompat.getColor(activity, R.color.text_primary)
-        val txtSecondary = ContextCompat.getColor(activity, R.color.text_secondary)
-        val darkText = ContextCompat.getColor(activity, R.color.bg_primary)
-        val subtleStroke = ContextCompat.getColor(activity, R.color.stroke_subtle)
-        val amber = ContextCompat.getColor(activity, R.color.accent_amber)
-        val red = ContextCompat.getColor(activity, R.color.accent_red)
-
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(
-                (16 * density).toInt(),
-                (12 * density).toInt(),
-                (16 * density).toInt(),
-                (8 * density).toInt()
-            )
-        }
-
-        val tvHint = TextView(activity).apply {
-            text = "Pega un enlace web (https://...), dominio o lista de hosts. Detecta Cloudflare, CloudFront, Fastly, Akamai, Google y subdominios."
-            textSize = 12f
-            setTextColor(txtSecondary)
-            setPadding(0, 0, 0, (8 * density).toInt())
-        }
-
-        val etInput = EditText(activity).apply {
-            hint = "Ej: https://mioperadora.com  o  host1.com, host2.com"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            minLines = 2
-            maxLines = 4
-            setTextColor(txtPrimary)
-            setHintTextColor(txtSecondary)
-            textSize = 13.5f
-            isFocusable = true
-            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 12f * density
-                setColor(ContextCompat.getColor(activity, R.color.bg_input))
-                setStroke((1 * density).toInt(), withAlpha(primaryAccent, 100))
-            }
-        }
-
-        val etProxy = EditText(activity).apply {
-            hint = "Proxy opcional (ej: 104.16.x.x:80) — vacío = directo"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            maxLines = 1
-            setTextColor(txtPrimary)
-            setHintTextColor(txtSecondary)
-            textSize = 12.5f
-            isFocusable = true
-            setPadding((12 * density).toInt(), (8 * density).toInt(), (12 * density).toInt(), (8 * density).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (8 * density).toInt() }
-            background = GradientDrawable().apply {
-                cornerRadius = 12f * density
-                setColor(ContextCompat.getColor(activity, R.color.bg_input))
-                setStroke((1 * density).toInt(), subtleStroke)
-            }
-        }
-
-        val swDiscover = MaterialSwitch(activity).apply {
-            text = "Extraer enlaces de la web y buscar subdominios"
-            isChecked = true
-            isFocusable = true
-            setTextColor(txtPrimary)
-            textSize = 12.5f
-            setPadding(0, (6 * density).toInt(), 0, (4 * density).toInt())
-        }
-
-        val actionRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (8 * density).toInt() }
-        }
-
-        val btnScan = MaterialButton(activity).apply {
-            text = "Analizar Hosts"
-            isFocusable = true
-            backgroundTintList = ColorStateList.valueOf(primaryAccent)
-            setTextColor(darkText)
-            setIconResource(R.drawable.ic_bolt)
-            iconTint = ColorStateList.valueOf(darkText)
-            iconSize = (16 * density).toInt()
-            cornerRadius = (12 * density).toInt()
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
-                marginEnd = (6 * density).toInt()
-            }
-        }
-
-        val btnCopyCdn = MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Copiar CDN"
-            isFocusable = true
-            setTextColor(secondaryAccent)
-            setIconResource(R.drawable.ic_copy)
-            iconTint = ColorStateList.valueOf(secondaryAccent)
-            iconSize = (15 * density).toInt()
-            setStrokeColor(ColorStateList.valueOf(withAlpha(secondaryAccent, 120)))
-            cornerRadius = (12 * density).toInt()
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        actionRow.addView(btnScan)
-        actionRow.addView(btnCopyCdn)
-
-        val progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
-            visibility = View.GONE
-            progressTintList = ColorStateList.valueOf(primaryAccent)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (4 * density).toInt() }
-        }
-
-        val tvSummary = TextView(activity).apply {
-            text = "Listo para escanear hosts y detectar CDN."
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(primaryAccent)
-            setPadding(0, 0, 0, (6 * density).toInt())
-        }
-
-        val hsvFilters = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (8 * density).toInt() }
-        }
-        val llFilters = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        hsvFilters.addView(llFilters)
-
-        val scrollResults = ScrollView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (activity.resources.displayMetrics.heightPixels * 0.40).toInt()
-            )
-        }
-        val llResults = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scrollResults.addView(llResults)
-
-        root.addView(tvHint)
-        root.addView(etInput)
-        root.addView(etProxy)
-        root.addView(swDiscover)
-        root.addView(actionRow)
-        root.addView(progress)
-        root.addView(tvSummary)
-        root.addView(hsvFilters)
-        root.addView(scrollResults)
-
-        val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle("Buscador Pro de Host & CDN")
-            .setView(root)
-            .setNegativeButton("Cerrar", null)
-            .create()
-
-        val allResults = mutableListOf<HostCheckerHelper.HostCheckResult>()
-        var currentFilter = HostFilterMode.ALL
-        var scanJob: Job? = null
-
-        val canEditServer = !currentConfig.lockServerAndProxy && !currentConfig.usePanelMode
-        val canEditProxy = (!currentConfig.lockServerAndProxy || currentConfig.unlockProxy) && !currentConfig.usePanelMode
-
-        fun providerColor(provider: HostCheckerHelper.CdnProvider): Int {
-            return when (provider) {
-                HostCheckerHelper.CdnProvider.CLOUDFLARE -> Color.parseColor("#FF9F1C")
-                HostCheckerHelper.CdnProvider.CLOUDFRONT -> Color.parseColor("#00F0FF")
-                HostCheckerHelper.CdnProvider.FASTLY -> Color.parseColor("#FF3366")
-                HostCheckerHelper.CdnProvider.AKAMAI -> Color.parseColor("#38BDF8")
-                HostCheckerHelper.CdnProvider.GOOGLE -> Color.parseColor("#00FFA3")
-                HostCheckerHelper.CdnProvider.AZURE -> Color.parseColor("#60A5FA")
-                HostCheckerHelper.CdnProvider.BUNNY -> Color.parseColor("#FBBF24")
-                HostCheckerHelper.CdnProvider.DIRECT -> Color.parseColor("#94A3B8")
-                HostCheckerHelper.CdnProvider.UNRESOLVED -> red
-            }
-        }
-
-        fun filteredList(): List<HostCheckerHelper.HostCheckResult> {
-            val base = when (currentFilter) {
-                HostFilterMode.ALL -> allResults
-                HostFilterMode.CDN -> allResults.filter { it.isCdnMatch }
-                HostFilterMode.CLOUDFLARE -> allResults.filter { it.cdnProvider == HostCheckerHelper.CdnProvider.CLOUDFLARE }
-                HostFilterMode.CLOUDFRONT -> allResults.filter { it.cdnProvider == HostCheckerHelper.CdnProvider.CLOUDFRONT }
-                HostFilterMode.ALIVE -> allResults.filter { it.isReachable }
-            }
-            return base.sortedWith(
-                compareByDescending<HostCheckerHelper.HostCheckResult> { it.isCdnMatch }
-                    .thenByDescending { it.isReachable }
-                    .thenBy { if (it.latencyMs > 0L) it.latencyMs else Long.MAX_VALUE }
-            )
-        }
-
-        fun renderFiltersAndCards() {
-            llFilters.removeAllViews()
-            val cfCount = allResults.count { it.cdnProvider == HostCheckerHelper.CdnProvider.CLOUDFLARE }
-            val cfrontCount = allResults.count { it.cdnProvider == HostCheckerHelper.CdnProvider.CLOUDFRONT }
-            val cdnCount = allResults.count { it.isCdnMatch }
-            val aliveCount = allResults.count { it.isReachable }
-
-            val filterItems = listOf(
-                HostFilterMode.ALL to "Todos (${allResults.size})",
-                HostFilterMode.CDN to "CDN ($cdnCount)",
-                HostFilterMode.CLOUDFLARE to "Cloudflare ($cfCount)",
-                HostFilterMode.CLOUDFRONT to "CloudFront ($cfrontCount)",
-                HostFilterMode.ALIVE to "Activos ($aliveCount)"
-            )
-
-            for ((mode, label) in filterItems) {
-                val selected = mode == currentFilter
-                val pill = TextView(activity).apply {
-                    text = label
-                    textSize = 11.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    isFocusable = true
-                    isClickable = true
-                    setTextColor(if (selected) darkText else txtPrimary)
-                    setPadding((11 * density).toInt(), (5 * density).toInt(), (11 * density).toInt(), (5 * density).toInt())
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = (6 * density).toInt() }
-                    background = GradientDrawable().apply {
-                        cornerRadius = 50f * density
-                        setColor(if (selected) primaryAccent else Color.parseColor("#0C1528"))
-                        setStroke((1 * density).toInt(), if (selected) primaryAccent else subtleStroke)
-                    }
-                    setOnClickListener {
-                        currentFilter = mode
-                        renderFiltersAndCards()
-                    }
-                }
-                llFilters.addView(pill)
-            }
-
-            llResults.removeAllViews()
-            val list = filteredList()
-            if (list.isEmpty()) {
-                val empty = TextView(activity).apply {
-                    text = if (allResults.isEmpty()) {
-                        "Ingresa un enlace o dominio arriba y toca 'Analizar Hosts'."
-                    } else {
-                        "No hay resultados en este filtro."
-                    }
-                    textSize = 12.5f
-                    setTextColor(txtSecondary)
-                    gravity = Gravity.CENTER
-                    setPadding(0, (24 * density).toInt(), 0, (24 * density).toInt())
-                }
-                llResults.addView(empty)
-                return
-            }
-
-            for (res in list) {
-                val pColor = providerColor(res.cdnProvider)
-                val card = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    isFocusable = true
-                    isClickable = true
-                    setPadding((11 * density).toInt(), (9 * density).toInt(), (11 * density).toInt(), (9 * density).toInt())
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = (8 * density).toInt() }
-                    background = GradientDrawable().apply {
-                        cornerRadius = 13f * density
-                        setColor(if (res.isCdnMatch) withAlpha(pColor, 20) else Color.parseColor("#0B1222"))
-                        setStroke((1.2f * density).toInt(), if (res.isCdnMatch) withAlpha(pColor, 150) else subtleStroke)
-                    }
-                }
-
-                val topRow = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-
-                val tvHost = TextView(activity).apply {
-                    text = res.host
-                    textSize = 13.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(txtPrimary)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.MIDDLE
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-
-                val tvCdnBadge = TextView(activity).apply {
-                    text = res.cdnProvider.displayName
-                    textSize = 10.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(darkText)
-                    setPadding((8 * density).toInt(), (3 * density).toInt(), (8 * density).toInt(), (3 * density).toInt())
-                    background = GradientDrawable().apply {
-                        cornerRadius = 50f * density
-                        setColor(pColor)
-                    }
-                }
-
-                topRow.addView(tvHost)
-                topRow.addView(tvCdnBadge)
-
-                val metaText = buildString {
-                    if (res.primaryIp.isNotBlank()) append("IP: ${res.primaryIp}")
-                    if (res.latencyMs > 0L) {
-                        if (isNotEmpty()) append("  •  ")
-                        append("${res.latencyMs} ms")
-                    }
-                    if (isNotEmpty()) append("  •  ")
-                    append(res.bestStatusText())
-                }
-                val tvMeta = TextView(activity).apply {
-                    text = metaText
-                    textSize = 11.5f
-                    setTextColor(if (res.isReachable) secondaryAccent else amber)
-                    setPadding(0, (3 * density).toInt(), 0, 0)
-                }
-
-                val subInfo = buildString {
-                    append(res.cdnReason)
-                    if (res.reverseDns.isNotBlank()) append(" • PTR: ${res.reverseDns}")
-                }
-                val tvReason = TextView(activity).apply {
-                    text = subInfo
-                    textSize = 11f
-                    setTextColor(txtSecondary)
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-
-                val btnRow = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, (6 * density).toInt(), 0, 0)
-                }
-
-                fun miniBtn(label: String, tint: Int, onClick: () -> Unit): TextView {
-                    return TextView(activity).apply {
-                        text = label
-                        textSize = 11f
-                        typeface = Typeface.DEFAULT_BOLD
-                        isFocusable = true
-                        isClickable = true
-                        setTextColor(tint)
-                        setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = (6 * density).toInt() }
-                        background = GradientDrawable().apply {
-                            cornerRadius = 8f * density
-                            setColor(withAlpha(tint, 24))
-                            setStroke((1f * density).toInt(), withAlpha(tint, 120))
-                        }
-                        setOnClickListener { onClick() }
-                    }
-                }
-
-                btnRow.addView(miniBtn("Copiar", primaryAccent) {
-                    copyTextWithToast(activity, "Host HC YONI", res.host, "Copiado: ${res.host}")
-                })
-
-                if (canEditServer) {
-                    btnRow.addView(miniBtn("Usar SNI", secondaryAccent) {
-                        onApplyHost(res.host, res.recommendedPort(), true)
-                        dialog.dismiss()
-                    })
-                }
-                if (canEditProxy) {
-                    btnRow.addView(miniBtn("Usar Proxy", amber) {
-                        onApplyHost(res.host, if (res.httpStatus > 0) 80 else res.recommendedPort(), false)
-                        dialog.dismiss()
-                    })
-                }
-                btnRow.addView(miniBtn("Detalles", txtPrimary) {
-                    val details = buildString {
-                        append("Host: ${res.host}\n")
-                        append("CDN: ${res.cdnProvider.displayName} (${res.cdnReason})\n")
-                        if (res.resolvedIps.isNotEmpty()) append("IPs: ${res.resolvedIps.joinToString(", ")}\n")
-                        if (res.reverseDns.isNotBlank()) append("PTR: ${res.reverseDns}\n")
-                        if (res.httpsStatusLine.isNotBlank()) append("HTTPS: ${res.httpsStatusLine}\n")
-                        if (res.httpStatusLine.isNotBlank()) append("HTTP: ${res.httpStatusLine}\n")
-                        if (res.tlsInfo.isNotBlank()) append("TLS/Cert: ${res.tlsInfo}\n")
-                        if (res.headersPreview.isNotBlank()) append("\nCabeceras:\n${res.headersPreview}")
-                    }
-                    showDialogTvReady(
-                        activity,
-                        MaterialAlertDialogBuilder(activity)
-                            .setTitle("Inspector de Host")
-                            .setMessage(details.trim())
-                            .setPositiveButton("Copiar Host") { _, _ ->
-                                copyTextWithToast(activity, "Host", res.host, "Copiado: ${res.host}")
-                            }
-                            .setNegativeButton("Cerrar", null)
-                    )
-                })
-
-                card.addView(topRow)
-                card.addView(tvMeta)
-                card.addView(tvReason)
-                card.addView(btnRow)
-                llResults.addView(card)
-            }
-            TvModeHelper.prepareInteractiveHierarchy(llResults, ConfigStore.isTvModeEnabled(activity))
-        }
-
-        renderFiltersAndCards()
-
-        btnCopyCdn.setOnClickListener {
-            val cdnHosts = allResults.filter { it.isCdnMatch }.map { it.host }.distinct()
-            if (cdnHosts.isEmpty()) {
-                Toast.makeText(activity, "No hay hosts de CDN detectados todavía", Toast.LENGTH_SHORT).show()
-            } else {
-                copyTextWithToast(
-                    activity,
-                    "Hosts CDN HC YONI",
-                    cdnHosts.joinToString("\n"),
-                    "Copiados ${cdnHosts.size} hosts CDN"
-                )
-            }
-        }
-
-        btnScan.setOnClickListener {
-            if (scanJob?.isActive == true) {
-                scanJob?.cancel()
-                btnScan.text = "Analizar Hosts"
-                progress.visibility = View.GONE
-                tvSummary.text = "Análisis detenido (${allResults.size} analizados)."
-                return@setOnClickListener
-            }
-
-            val rawInput = etInput.text?.toString()?.trim().orEmpty()
-            if (rawInput.isEmpty()) {
-                Toast.makeText(activity, "Escribe un enlace, dominio o lista de hosts", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-
-            val proxyRaw = etProxy.text?.toString()?.trim().orEmpty()
-            val proxyHost = proxyRaw.substringBefore(':').trim()
-            val proxyPort = proxyRaw.substringAfter(':', "80").toIntOrNull()?.coerceIn(1, 65535) ?: 80
-
-            allResults.clear()
-            currentFilter = HostFilterMode.ALL
-            renderFiltersAndCards()
-
-            btnScan.text = "Detener"
-            progress.visibility = View.VISIBLE
-            progress.isIndeterminate = true
-            tvSummary.text = "Buscando y extrayendo hosts..."
-
-            scanJob = activity.lifecycleScope.launch {
-                try {
-                    val discoveredHosts = if (swDiscover.isChecked) {
-                        HostCheckerHelper.discoverHostsFromInput(rawInput, includeSubdomainDiscovery = true) { status ->
-                            activity.runOnUiThread {
-                                if (dialog.isShowing) tvSummary.text = status
-                            }
-                        }
-                    } else {
-                        HostCheckerHelper.parseDirectTargets(rawInput).map { it.first }
-                    }
-
-                    val directMap = HostCheckerHelper.parseDirectTargets(rawInput).toMap()
-                    val targets = discoveredHosts.map { h -> h to directMap[h] }
-
-                    if (targets.isEmpty()) {
-                        progress.visibility = View.GONE
-                        btnScan.text = "Analizar Hosts"
-                        tvSummary.text = "No se encontraron hosts válidos en la entrada."
-                        return@launch
-                    }
-
-                    progress.isIndeterminate = false
-                    progress.max = targets.size
-                    progress.progress = 0
-                    tvSummary.text = "Analizando 0/${targets.size} hosts..."
-
-                    HostCheckerHelper.scanHosts(
-                        targets = targets,
-                        proxyHost = proxyHost,
-                        proxyPort = proxyPort,
-                        concurrency = 8
-                    ) { done, total, res ->
-                        activity.runOnUiThread {
-                            if (!dialog.isShowing) return@runOnUiThread
-                            allResults.add(res)
-                            progress.progress = done
-                            val cf = allResults.count { it.cdnProvider == HostCheckerHelper.CdnProvider.CLOUDFLARE }
-                            val cfront = allResults.count { it.cdnProvider == HostCheckerHelper.CdnProvider.CLOUDFRONT }
-                            val others = allResults.count {
-                                it.isCdnMatch &&
-                                    it.cdnProvider != HostCheckerHelper.CdnProvider.CLOUDFLARE &&
-                                    it.cdnProvider != HostCheckerHelper.CdnProvider.CLOUDFRONT
-                            }
-                            tvSummary.text = "Progreso $done/$total • CF: $cf • CFront: $cfront • Otros CDN: $others"
-                            renderFiltersAndCards()
-                        }
-                    }
-
-                    progress.visibility = View.GONE
-                    btnScan.text = "Analizar Hosts"
-                } catch (_: CancellationException) {
-                } catch (e: Exception) {
-                    progress.visibility = View.GONE
-                    btnScan.text = "Analizar Hosts"
-                    tvSummary.text = "Error: ${e.message ?: "fallo de análisis"}"
-                }
-            }
-        }
-
-        dialog.setOnDismissListener { scanJob?.cancel() }
-        dialog.show()
-        TvModeHelper.enhanceDialog(activity, dialog)
     }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -885,52 +344,6 @@ object SaveAndDialogsHelper {
             dlg.etSaveNote.setText(rememberedNote)
         }
 
-        val workingFallbacks = baseConfig.fallbackMethods.toMutableList()
-        val density = activity.resources.displayMetrics.density
-        val (primaryAccent, _) = resolveThemeAccents(activity)
-
-        val btnManageFallbacks = MaterialButton(
-            activity,
-            null,
-            com.google.android.material.R.attr.materialButtonOutlinedStyle
-        ).apply {
-            isFocusable = true
-            setTextColor(primaryAccent)
-            setIconResource(R.drawable.ic_cloud_server)
-            iconTint = ColorStateList.valueOf(primaryAccent)
-            iconSize = (16 * density).toInt()
-            setStrokeColor(ColorStateList.valueOf(withAlpha(primaryAccent, 110)))
-            cornerRadius = (12 * density).toInt()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = (6 * density).toInt()
-                bottomMargin = (4 * density).toInt()
-            }
-        }
-
-        fun updateFallbackBtnLabel() {
-            btnManageFallbacks.text = if (workingFallbacks.isEmpty()) {
-                "⚡ Agregar Métodos de Respaldo (Failover)"
-            } else {
-                "⚡ Métodos de Respaldo activos: ${workingFallbacks.size} (+1 principal)"
-            }
-        }
-        updateFallbackBtnLabel()
-
-        btnManageFallbacks.setOnClickListener {
-            showBackupMethodsDialog(activity, baseConfig, workingFallbacks) {
-                updateFallbackBtnLabel()
-            }
-        }
-
-        val innerLayout = dlg.root.getChildAt(0) as? LinearLayout
-        if (innerLayout != null) {
-            val idx = (innerLayout.indexOfChild(dlg.cbUnlockProxy) + 1).coerceAtLeast(0)
-            innerLayout.addView(btnManageFallbacks, idx)
-        }
-
         var chosenExpiryMs = 0L
         val dateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
 
@@ -1053,7 +466,7 @@ object SaveAndDialogsHelper {
                     val secured = baseConfig.copy(
                         usePanelMode = false,
                         selectedPanelServerId = "",
-                        fallbackMethods = workingFallbacks.toList(),
+                        fallbackMethods = baseConfig.fallbackMethods,
                         username = if (authWithHwid || clearCredsForClient) "" else baseConfig.username,
                         password = if (authWithHwid || clearCredsForClient) "" else baseConfig.password,
                         privateKey = if (authWithHwid || clearCredsForClient) "" else baseConfig.privateKey,
@@ -1079,11 +492,10 @@ object SaveAndDialogsHelper {
         )
     }
 
-    private fun showBackupMethodsDialog(
+    fun showBackupMethodsDialog(
         context: Context,
         baseConfig: VpnConfig,
-        workingFallbacks: MutableList<ServerMethodConfig>,
-        onChanged: () -> Unit
+        onMethodsUpdated: (List<ServerMethodConfig>) -> Unit
     ) {
         val density = context.resources.displayMetrics.density
         val (primaryAccent, secondaryAccent) = resolveThemeAccents(context)
@@ -1091,14 +503,18 @@ object SaveAndDialogsHelper {
         val txtSecondary = ContextCompat.getColor(context, R.color.text_secondary)
         val red = ContextCompat.getColor(context, R.color.accent_red)
 
+        val workingFallbacks = baseConfig.fallbackMethods.toMutableList()
+
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((18 * density).toInt(), (12 * density).toInt(), (18 * density).toInt(), (8 * density).toInt())
         }
         val tvInfo = TextView(context).apply {
-            text = "Método 1 (Principal): ${baseConfig.sshHost}:${baseConfig.sshPort}" +
-                if (baseConfig.proxyHost.isNotBlank()) " vía ${baseConfig.proxyHost}:${baseConfig.proxyPort}" else ""
+            val hostTxt = baseConfig.sshHost.ifBlank { "(sin Host todavía)" }
+            val viaTxt = if (baseConfig.proxyHost.isNotBlank()) " vía ${baseConfig.proxyHost}:${baseConfig.proxyPort}" else ""
+            text = "Método 1 (Principal): $hostTxt:${baseConfig.sshPort}$viaTxt"
             textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(secondaryAccent)
             setPadding(0, 0, 0, (10 * density).toInt())
         }
@@ -1111,11 +527,13 @@ object SaveAndDialogsHelper {
             cornerRadius = (12 * density).toInt()
         }
 
+        lateinit var openMethodEditor: (editIndex: Int?) -> Unit
+
         fun refreshList() {
             listContainer.removeAllViews()
             if (workingFallbacks.isEmpty()) {
                 listContainer.addView(TextView(context).apply {
-                    text = "Sin métodos de respaldo todavía. Si falla el Método 1, la app cambiará automáticamente al 2, 3, etc."
+                    text = "Sin métodos de respaldo aún. Agrega un Método 2 (o 3, 4...) con otro host, puerto, SSL o payload. Si falla el 1, la app cambia sola."
                     textSize = 12f
                     setTextColor(txtSecondary)
                     setPadding(0, 0, 0, (10 * density).toInt())
@@ -1123,28 +541,56 @@ object SaveAndDialogsHelper {
                 return
             }
             workingFallbacks.forEachIndexed { idx, m ->
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding((10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt())
+                val card = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding((11 * density).toInt(), (9 * density).toInt(), (11 * density).toInt(), (9 * density).toInt())
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = (8 * density).toInt() }
                     background = GradientDrawable().apply {
-                        cornerRadius = 10f * density
+                        cornerRadius = 11f * density
                         setColor(Color.parseColor("#0B1426"))
-                        setStroke((1 * density).toInt(), withAlpha(primaryAccent, 95))
+                        setStroke((1 * density).toInt(), withAlpha(primaryAccent, 100))
                     }
                 }
-                val info = TextView(context).apply {
-                    val label = m.label.ifBlank { "Método ${idx + 2}" }
-                    val via = if (m.proxyHost.isNotBlank()) " • Proxy ${m.proxyHost}:${m.proxyPort}" else ""
-                    val tls = if (m.useTls) " • SSL" else ""
-                    text = "$label\n${m.sshHost}:${m.sshPort}$via$tls"
+                val label = m.label.ifBlank { "Método ${idx + 2}" }
+                val via = if (m.proxyHost.isNotBlank()) " • Proxy ${m.proxyHost}:${m.proxyPort}" else ""
+                val tls = if (m.useTls) " • SSL(${m.sniHost.ifBlank { m.sshHost }})" else ""
+
+                val tvHead = TextView(context).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(primaryAccent)
+                }
+                val tvMeta = TextView(context).apply {
+                    text = "${m.sshHost}:${m.sshPort}$via$tls"
                     textSize = 12f
                     setTextColor(txtPrimary)
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setPadding(0, (2 * density).toInt(), 0, (2 * density).toInt())
+                }
+                val tvPayPreview = TextView(context).apply {
+                    text = m.payload.ifBlank { "(SSH directo sin payload)" }
+                    textSize = 11f
+                    setTextColor(txtSecondary)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+
+                val actionRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, (6 * density).toInt(), 0, 0)
+                }
+                val btnEdit = TextView(context).apply {
+                    text = "Editar"
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    isFocusable = true
+                    isClickable = true
+                    setTextColor(secondaryAccent)
+                    setPadding((4 * density).toInt(), (4 * density).toInt(), (14 * density).toInt(), (4 * density).toInt())
+                    setOnClickListener { openMethodEditor(idx) }
                 }
                 val btnDel = TextView(context).apply {
                     text = "Quitar"
@@ -1153,70 +599,109 @@ object SaveAndDialogsHelper {
                     isFocusable = true
                     isClickable = true
                     setTextColor(red)
-                    setPadding((10 * density).toInt(), (6 * density).toInt(), (6 * density).toInt(), (6 * density).toInt())
+                    setPadding((8 * density).toInt(), (4 * density).toInt(), (6 * density).toInt(), (4 * density).toInt())
                     setOnClickListener {
                         workingFallbacks.removeAt(idx)
-                        onChanged()
+                        onMethodsUpdated(workingFallbacks.toList())
                         refreshList()
                     }
                 }
-                row.addView(info)
-                row.addView(btnDel)
-                listContainer.addView(row)
+                actionRow.addView(btnEdit)
+                actionRow.addView(btnDel)
+
+                card.addView(tvHead)
+                card.addView(tvMeta)
+                card.addView(tvPayPreview)
+                card.addView(actionRow)
+                listContainer.addView(card)
             }
         }
 
-        btnAdd.setOnClickListener {
-            val nextNum = workingFallbacks.size + 2
+        openMethodEditor = { editIndex ->
+            val existing = editIndex?.let { workingFallbacks.getOrNull(it) }
+            val nextNum = (editIndex ?: workingFallbacks.size) + 2
+
             val scroll = ScrollView(context)
             val box = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(40, 20, 40, 8)
             }
-            val etLabel = EditText(context).apply { hint = "Nombre (ej: Método $nextNum - Respaldo)"; setText("Método $nextNum") }
-            val etSshHost = EditText(context).apply { hint = "Host / IP SSH"; setText(baseConfig.sshHost) }
-            val etSshPort = EditText(context).apply { hint = "Puerto SSH"; inputType = InputType.TYPE_CLASS_NUMBER; setText(baseConfig.sshPort.toString()) }
-            val etProxyHost = EditText(context).apply { hint = "Proxy HTTP (opcional)"; setText(baseConfig.proxyHost) }
-            val etProxyPort = EditText(context).apply { hint = "Puerto Proxy"; inputType = InputType.TYPE_CLASS_NUMBER; setText(baseConfig.proxyPort.toString()) }
-            val swTls = MaterialSwitch(context).apply { text = "Usar SSL/TLS (SNI)"; isChecked = baseConfig.useTls }
-            val etSni = EditText(context).apply { hint = "SNI / Bug Host (opcional)"; setText(baseConfig.sniHost) }
+            val etLabel = EditText(context).apply {
+                hint = "Nombre (ej: Método $nextNum - Respaldo)"
+                setText(existing?.label ?: "Método $nextNum")
+            }
+            val etSshHost = EditText(context).apply {
+                hint = "Host / IP SSH"
+                setText(existing?.sshHost ?: baseConfig.sshHost)
+            }
+            val etSshPort = EditText(context).apply {
+                hint = "Puerto SSH (ej: 22)"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText((existing?.sshPort ?: baseConfig.sshPort).toString())
+            }
+            val etProxyHost = EditText(context).apply {
+                hint = "Proxy HTTP (opcional)"
+                setText(existing?.proxyHost ?: baseConfig.proxyHost)
+            }
+            val etProxyPort = EditText(context).apply {
+                hint = "Puerto Proxy (ej: 80)"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText((existing?.proxyPort ?: baseConfig.proxyPort).toString())
+            }
+            val swTls = MaterialSwitch(context).apply {
+                text = "Usar SSL/TLS (SNI)"
+                isChecked = existing?.useTls ?: baseConfig.useTls
+                isFocusable = true
+            }
+            val etSni = EditText(context).apply {
+                hint = "SNI / Bug Host (opcional)"
+                setText(existing?.sniHost ?: baseConfig.sniHost)
+            }
             val etPayload = EditText(context).apply {
-                hint = "Payload HTTP"
+                hint = "Payload HTTP (vacío = SSH puro)"
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 minLines = 3
-                setText(baseConfig.payload)
+                setText(existing?.payload ?: baseConfig.payload)
             }
-            listOf(etLabel, etSshHost, etSshPort, etProxyHost, etProxyPort, swTls, etSni, etPayload).forEach { box.addView(it) }
+            listOf(etLabel, etSshHost, etSshPort, etProxyHost, etProxyPort, swTls, etSni, etPayload)
+                .forEach { box.addView(it) }
             scroll.addView(box)
 
             showDialogTvReady(
                 context,
                 MaterialAlertDialogBuilder(context)
-                    .setTitle("Nuevo Método de Respaldo")
+                    .setTitle(if (existing == null) "Nuevo Método de Respaldo" else "Editar Método $nextNum")
                     .setView(scroll)
-                    .setPositiveButton("Agregar") { _, _ ->
+                    .setPositiveButton(if (existing == null) "Agregar" else "Guardar") { _, _ ->
                         val host = etSshHost.text?.toString()?.trim().orEmpty()
-                        if (host.isNotEmpty()) {
-                            workingFallbacks.add(
-                                ServerMethodConfig(
-                                    label = etLabel.text?.toString()?.trim().orEmpty().ifBlank { "Método $nextNum" },
-                                    sshHost = host,
-                                    sshPort = etSshPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
-                                    proxyHost = etProxyHost.text?.toString()?.trim().orEmpty(),
-                                    proxyPort = etProxyPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 80,
-                                    useTls = swTls.isChecked,
-                                    sniHost = etSni.text?.toString()?.trim().orEmpty(),
-                                    payload = etPayload.text?.toString().orEmpty(),
-                                    udpgwPort = baseConfig.udpgwPort
-                                )
-                            )
-                            onChanged()
-                            refreshList()
+                        if (host.isEmpty()) {
+                            Toast.makeText(context, "Ingresa el Host / IP SSH del método", Toast.LENGTH_SHORT).show()
+                            return@setPositiveButton
                         }
+                        val item = ServerMethodConfig(
+                            label = etLabel.text?.toString()?.trim().orEmpty().ifBlank { "Método $nextNum" },
+                            sshHost = host,
+                            sshPort = etSshPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                            proxyHost = etProxyHost.text?.toString()?.trim().orEmpty(),
+                            proxyPort = etProxyPort.text?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 80,
+                            useTls = swTls.isChecked,
+                            sniHost = etSni.text?.toString()?.trim().orEmpty(),
+                            payload = etPayload.text?.toString().orEmpty(),
+                            udpgwPort = existing?.udpgwPort ?: baseConfig.udpgwPort
+                        )
+                        if (editIndex != null && editIndex in workingFallbacks.indices) {
+                            workingFallbacks[editIndex] = item
+                        } else {
+                            workingFallbacks.add(item)
+                        }
+                        onMethodsUpdated(workingFallbacks.toList())
+                        refreshList()
                     }
                     .setNegativeButton("Cancelar", null)
             )
         }
+
+        btnAdd.setOnClickListener { openMethodEditor(null) }
 
         refreshList()
         root.addView(tvInfo)
@@ -2124,8 +1609,9 @@ object SaveAndDialogsHelper {
             
             Funciones principales:
             • Múltiples Métodos por servidor con Failover automático.
+            • Códigos cortos de importación y buscador de servidores.
             • Buscador Pro de Host & CDN (Cloudflare, CloudFront, Fastly, Akamai).
-            • Medidor de Ping real (ms) y selector de servidor más rápido.
+            • Soporte optimizado para cámaras IP locales y P2P en vivo.
             • Modo TV automático o manual con auto-conexión.
             • Modo Gaming Exclusivo: 100% de la velocidad solo en tus juegos.
         """.trimIndent()
